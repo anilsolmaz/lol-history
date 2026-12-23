@@ -185,6 +185,8 @@ def create_app(
     @app.get("/api/overview")
     async def overview(puuid: str | None = Query(default=None)) -> dict[str, Any]:
         acct = sync_service.resolve_account(puuid)
+        if acct is None and puuid:
+            acct = sync_service.resolve_account(None)
         target_puuid = acct["puuid"] if acct else ""
         stats = await asyncio.to_thread(
             db.get_overview_stats, target_puuid

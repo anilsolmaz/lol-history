@@ -920,3 +920,97 @@ def test_encounters_include_player_scores_and_sorting(tmp_path: Path) -> None:
         assert 1.0 <= detail["matches"][0]["their_perf_score"] <= 10.0
     finally:
         db.close()
+
+
+def test_overview_falls_back_on_stale_puuid(tmp_path: Path) -> None:
+    settings = Settings(
+        riot_api_key="RGAPI-test-key",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "overview_fallback.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=tmp_path / ".env",
+    )
+    app = create_app(
+        settings_override=settings,
+        riot_override=FakeRiotClient(api_key="RGAPI-test-key"),
+        ddragon_override=FakeDDragon(),
+        auto_start_sync=False,
+    )
+    with TestClient(app) as client:
+        resp = client.get("/api/overview?puuid=stale-unknown-puuid")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["account"]["puuid"] == MY_PUUID
+        assert body["account"]["riot_id"] == "JitanX#SFO"
+
+
+def test_migrate_match_participants_disambiguates_arena_duplicates() -> None:
+    from scripts.migrate_puuids import match_participants
+
+    db_rows = [
+        {
+            "puuid": "old-quiyra",
+            "team_id": 200,
+            "champion_id": 254,
+            "kills": 10,
+            "deaths": 6,
+            "assists": 3,
+            "cs": 0,
+            "win": 0,
+            "riot_id": "Quiyra#TR1",
+        },
+        {
+            "puuid": "old-jitanx",
+            "team_id": 200,
+            "champion_id": 254,
+            "kills": 3,
+            "deaths": 7,
+            "assists": 7,
+            "cs": 0,
+            "win": 0,
+            "riot_id": "JitanX#TR1",
+        },
+    ]
+    riot_participants = [
+        {
+            "puuid": "new-jitanx",
+            "teamId": 200,
+            "championId": 254,
+            "kills": 3,
+            "deaths": 7,
+            "assists": 7,
+            "totalMinionsKilled": 0,
+            "neutralMinionsKilled": 0,
+            "win": False,
+            "riotIdGameName": "JitanX",
+            "riotIdTagline": "TR1",
+        },
+        {
+            "puuid": "new-quiyra",
+            "teamId": 200,
+            "championId": 254,
+            "kills": 10,
+            "deaths": 6,
+            "assists": 3,
+            "totalMinionsKilled": 0,
+            "neutralMinionsKilled": 0,
+            "win": False,
+            "riotIdGameName": "Quiyra",
+            "riotIdTagline": "TR1",
+        },
+    ]
+
+    pairs, unmatched = match_participants(db_rows, riot_participants, match_id="TR1_1601066423")
+    assert unmatched == 0
+    assert dict(pairs) == {
+        "old-quiyra": "new-quiyra",
+        "old-jitanx": "new-jitanx",
+    }
+
