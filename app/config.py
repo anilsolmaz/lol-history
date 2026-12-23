@@ -29,6 +29,7 @@ class Settings:
     port: int
     auto_backfill_on_startup: bool
     env_path: Path
+    live_check_cooldown_sec: int = 8
 
 
 def _parse_bool(val: str | None, default: bool = True) -> bool:
@@ -60,6 +61,11 @@ def load_settings(env_path: Path | None = None) -> Settings:
     except ValueError:
         port = 8000
 
+    try:
+        live_cooldown = max(5, min(60, int(os.getenv("LIVE_CHECK_COOLDOWN_SEC") or "8")))
+    except ValueError:
+        live_cooldown = 8
+
     return Settings(
         riot_api_key=(os.getenv("RIOT_API_KEY") or "").strip(),
         riot_game_name=(os.getenv("RIOT_GAME_NAME") or "JitanX").strip(),
@@ -73,6 +79,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         port=port,
         auto_backfill_on_startup=_parse_bool(os.getenv("AUTO_BACKFILL_ON_STARTUP"), True),
         env_path=target_env,
+        live_check_cooldown_sec=live_cooldown,
     )
 
 

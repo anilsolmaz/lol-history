@@ -457,3 +457,249 @@ def test_refresh_repeat_player_identities_updates_renamed_player(tmp_path: Path)
         assert alias_counts["cncbunni#ono"] == 0
         assert alias_counts["A24medaqu#1400"] == 2
 
+
+def test_multi_account_shared_match_perspectives_and_scoping(tmp_path: Path) -> None:
+    db = Database(tmp_path / "multi.db")
+    try:
+        puuid_a = MY_PUUID
+        puuid_b = "puuid-alt-tr1"
+        puuid_renamed = "puuid-renamed-only-a"
+
+        # Account A plays an extra match with a renamed player (Account B is NOT in this match)
+        db.save_match(
+            _make_match(
+                "NA1_ONLY_A_1",
+                1000_000,
+                my_team=100,
+                my_win=True,
+                extra_participants=[_make_player(puuid_renamed, "OldNick", "NA1", 100, True)],
+            ),
+            puuid_a,
+        )
+        db.save_match(
+            _make_match(
+                "NA1_ONLY_A_2",
+                2000_000,
+                my_team=100,
+                my_win=False,
+                extra_participants=[_make_player(puuid_renamed, "NewNick", "NA1", 200, True)],
+            ),
+            puuid_a,
+        )
+
+        # Shared match: Account A (team 100, WIN) vs Account B (team 200, LOSS)
+        shared = _make_match(
+            "NA1_SHARED",
+            3000_000,
+            my_team=100,
+            my_win=True,
+            extra_participants=[_make_player(puuid_b, "JitanX", "TR1", 200, False, champ_id=103, champ_name="Ahri")],
+        )
+        assert db.save_match(shared, puuid_a) is True
+        # Saving the same match again for Account B must be diff-only (no duplicate)
+        assert db.save_match(shared, puuid_b) is False
+
+        stats_a = db.get_overview_stats(puuid_a)
+        stats_b = db.get_overview_stats(puuid_b)
+        assert stats_a["total_matches"] == 3
+        assert stats_a["wins"] == 2 and stats_a["losses"] == 1
+        assert stats_a["nick_changed_players"] == 1
+
+        # Account B perspective: 1 match, 0W-1L, and MUST NOT see Account A's nick-changed player
+        assert stats_b["total_matches"] == 1
+        assert stats_b["wins"] == 0 and stats_b["losses"] == 1
+        assert stats_b["nick_changed_players"] == 0
+
+        # Each sees the other as enemy with opposite win/loss
+        enc_a = db.get_all_time_encounters(puuid_a, search="JitanX#TR1", min_games=1)
+        assert enc_a["total"] == 1
+        assert enc_a["items"][0]["my_wins"] == 1 and enc_a["items"][0]["enemy_team_games"] == 1
+
+        enc_b = db.get_all_time_encounters(puuid_b, search="JitanX#SFO", min_games=1)
+        assert enc_b["total"] == 1
+        assert enc_b["items"][0]["my_losses"] == 1 and enc_b["items"][0]["enemy_team_games"] == 1
+
+        # Match preview from Account B's perspective reports LOSS
+        bundle_b = db.get_match_with_participants("NA1_SHARED", puuid_b)
+        assert bundle_b is not None
+        assert bundle_b["match"]["my_win"] == 0
+    finally:
+        db.close()
+
+
+def test_account_crud_and_diff_only_readd(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("RIOT_API_KEY=RGAPI-valid-test-key-1234\n", encoding="utf-8")
+    settings = Settings(
+        riot_api_key="RGAPI-valid-test-key-1234",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "crud.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=env_file,
+    )
+
+    tr_puuid = "puuid-jitanx-tr1"
+    fetched_matches: list[str] = []
+
+    class MultiRiotClient(FakeRiotClient):
+        async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True, api_key_override=None):
+            if tag_line.upper() == "TR1" and region == "europe":
+                return {"puuid": tr_puuid, "gameName": game_name, "tagLine": "TR1"}
+            return {"puuid": MY_PUUID, "gameName": game_name, "tagLine": tag_line}
+
+        async def get_account_by_puuid(self, puuid, region, *, priority=True, api_key_override=None):
+            if puuid == tr_puuid:
+                return {"puuid": tr_puuid, "gameName": "JitanX", "tagLine": "TR1"}
+            return {"puuid": MY_PUUID, "gameName": "JitanX", "tagLine": "SFO"}
+
+        async def get_match_ids(self, puuid, region, *, start=0, count=100, end_time=None, start_time=None, priority=False):
+            if puuid == tr_puuid and start == 0:
+                return ["TR1_100"]
+            return []
+
+        async def get_match(self, match_id, region, *, priority=False):
+            fetched_matches.append(match_id)
+            return {
+                "metadata": {"matchId": match_id},
+                "info": {
+                    "gameCreation": 5000_000,
+                    "gameDuration": 1500,
+                    "gameEndTimestamp": 6500_000,
+                    "queueId": 420,
+                    "gameMode": "CLASSIC",
+                    "participants": [
+                        _make_player(tr_puuid, "JitanX", "TR1", 100, True),
+                    ],
+                },
+            }
+
+    app = create_app(
+        settings_override=settings,
+        riot_override=MultiRiotClient(),
+        ddragon_override=FakeDDragon(),
+        auto_start_sync=False,
+    )
+
+    with TestClient(app) as client:
+        # Cannot delete the last remaining account
+        last_del = client.delete(f"/api/accounts/{MY_PUUID}")
+        assert last_del.status_code == 400
+
+        # Add TR1 account using smart riot_id format
+        add_res = client.post("/api/accounts", json={"riot_id": "JitanX#TR1", "platform": "tr1"})
+        assert add_res.status_code == 200
+        added = add_res.json()["account"]
+        assert added["puuid"] == tr_puuid
+        assert added["region"] == "europe"
+        assert len(add_res.json()["accounts"]) == 2
+
+        # Wait for background backfill triggered by POST /api/accounts to finish
+        import time
+
+        def wait_sync(puuid: str) -> dict[str, Any]:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                st = client.get(f"/api/sync/status?puuid={puuid}").json()
+                if not st["is_running"] and st["state"] in ("completed", "error", "api_key_expired"):
+                    return st
+                time.sleep(0.05)
+            raise AssertionError(f"Backfill did not complete for {puuid}")
+
+        st1 = wait_sync(tr_puuid)
+        assert st1["state"] == "completed"
+        assert st1["total_in_db"] == 1
+        assert fetched_matches == ["TR1_100"]
+
+        # Remove TR1 tab (matches MUST stay archived in SQLite!)
+        del_res = client.delete(f"/api/accounts/{tr_puuid}")
+        assert del_res.status_code == 200
+        assert len(del_res.json()["accounts"]) == 1
+
+        # Re-add TR1 -> backfill is diff-only so TR1_100 is NOT re-fetched!
+        readd = client.post("/api/accounts", json={"game_name": "JitanX", "tag_line": "TR1", "platform": "tr1"})
+        assert readd.status_code == 200
+        assert readd.json()["account"]["match_count"] == 1
+        st2 = wait_sync(tr_puuid)
+        assert st2["state"] == "completed"
+        assert st2["fetched_this_run"] == 0
+        assert fetched_matches == ["TR1_100"]
+
+
+def test_live_game_cooldown_per_account(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("RIOT_API_KEY=RGAPI-valid-test-key-1234\n", encoding="utf-8")
+    settings = Settings(
+        riot_api_key="RGAPI-valid-test-key-1234",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "cd.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=env_file,
+        live_check_cooldown_sec=8,
+    )
+
+    tr_puuid = "puuid-tr-cd"
+    live_calls: list[tuple[str, str]] = []
+
+    class CountingLiveRiot(FakeRiotClient):
+        async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True, api_key_override=None):
+            if tag_line == "TR1":
+                return {"puuid": tr_puuid, "gameName": game_name, "tagLine": "TR1"}
+            return {"puuid": MY_PUUID, "gameName": game_name, "tagLine": tag_line}
+
+        async def get_account_by_puuid(self, puuid, region, *, priority=True, api_key_override=None):
+            if puuid == tr_puuid:
+                return {"puuid": tr_puuid, "gameName": "JitanX", "tagLine": "TR1"}
+            return {"puuid": MY_PUUID, "gameName": "JitanX", "tagLine": "SFO"}
+
+        async def get_active_game(self, puuid, platform, *, priority=True):
+            live_calls.append((puuid, platform))
+            return None
+
+    app = create_app(
+        settings_override=settings,
+        riot_override=CountingLiveRiot(),
+        ddragon_override=FakeDDragon(),
+        auto_start_sync=False,
+    )
+    app.state.db.upsert_tracked_account(tr_puuid, "JitanX", "TR1", "tr1", "europe")
+
+    with TestClient(app) as client:
+        r1 = client.get(f"/api/live?puuid={MY_PUUID}&sync=false").json()
+        assert r1["cached"] is False
+        assert r1["cooldown_seconds"] == 8
+        assert len(live_calls) == 1
+
+        # Second call immediately hits cooldown cache (ZERO extra Riot API calls)
+        r2 = client.get(f"/api/live?puuid={MY_PUUID}&sync=false").json()
+        assert r2["cached"] is True
+        assert 1 <= r2["cooldown_remaining_sec"] <= 8
+        assert len(live_calls) == 1
+
+        # Different account has independent cooldown
+        r3 = client.get(f"/api/live?puuid={tr_puuid}&sync=false").json()
+        assert r3["cached"] is False
+        assert len(live_calls) == 2
+        assert live_calls[1] == (tr_puuid, "tr1")
+
+        # Updating API key clears cooldown cache
+        upd = client.post("/api/settings/api-key", json={"api_key": "RGAPI-valid-test-key-1234"})
+        assert upd.status_code == 200
+        r4 = client.get(f"/api/live?puuid={MY_PUUID}&sync=false").json()
+        assert r4["cached"] is False
+        assert len(live_calls) == 3
+
+

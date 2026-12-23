@@ -1,8 +1,16 @@
 (() => {
   'use strict';
 
+  const ACTIVE_ACCOUNT_STORAGE_KEY = 'lol_history_active_puuid';
+
   const state = {
+    accounts: [],
+    activePuuid: null,
     overview: null,
+    liveCooldownSeconds: 8,
+    liveCooldownUntilByPuuid: new Map(), // puuid -> epoch ms when cooldown expires
+    cooldownTickTimer: null,
+    switchSeq: 0,
     encounters: {
       search: '',
       relation: 'all',
@@ -15,19 +23,20 @@
       total: 0,
       items: [],
     },
-    expandedPuuids: new Map(), // puuid -> detail data
+    expandedPuuids: new Map(), // player puuid -> detail data
     syncPollTimer: null,
     liveTimerInterval: null,
     liveBaseLengthSec: 0,
     liveFetchedAtMs: 0,
-    lastKnownMatchCount: -1,
+    lastKnownMatchCountByPuuid: new Map(),
     isPreviewMode: false,
     searchDebounce: null,
+    pendingRemoveAccount: null,
   };
 
   const els = {
-    accountRiotId: document.getElementById('accountRiotId'),
-    accountPlatform: document.getElementById('accountPlatform'),
+    accountTabs: document.getElementById('accountTabs'),
+    addAccountBtn: document.getElementById('addAccountBtn'),
     syncIndicatorText: document.getElementById('syncIndicatorText'),
     syncStatusDot: document.getElementById('syncStatusDot'),
     refreshAllBtn: document.getElementById('refreshAllBtn'),
@@ -66,6 +75,7 @@
     paginationRow: document.getElementById('paginationRow'),
     loadMoreBtn: document.getElementById('loadMoreBtn'),
     footerMeta: document.getElementById('footerMeta'),
+    // API Key modal
     apiKeyModal: document.getElementById('apiKeyModal'),
     closeApiKeyModal: document.getElementById('closeApiKeyModal'),
     cancelApiKeyBtn: document.getElementById('cancelApiKeyBtn'),
@@ -77,6 +87,23 @@
     cfgPlatform: document.getElementById('cfgPlatform'),
     apiKeyFeedback: document.getElementById('apiKeyFeedback'),
     saveApiKeyBtn: document.getElementById('saveApiKeyBtn'),
+    // Add Account modal
+    addAccountModal: document.getElementById('addAccountModal'),
+    closeAddAccountModal: document.getElementById('closeAddAccountModal'),
+    cancelAddAccountBtn: document.getElementById('cancelAddAccountBtn'),
+    addAccountForm: document.getElementById('addAccountForm'),
+    addGameName: document.getElementById('addGameName'),
+    addTagLine: document.getElementById('addTagLine'),
+    addPlatform: document.getElementById('addPlatform'),
+    addAccountFeedback: document.getElementById('addAccountFeedback'),
+    saveAddAccountBtn: document.getElementById('saveAddAccountBtn'),
+    // Remove Account modal
+    removeAccountModal: document.getElementById('removeAccountModal'),
+    closeRemoveAccountModal: document.getElementById('closeRemoveAccountModal'),
+    cancelRemoveAccountBtn: document.getElementById('cancelRemoveAccountBtn'),
+    confirmRemoveAccountBtn: document.getElementById('confirmRemoveAccountBtn'),
+    removeAccountCopy: document.getElementById('removeAccountCopy'),
+    removeAccountFeedback: document.getElementById('removeAccountFeedback'),
     toastRegion: document.getElementById('toastRegion'),
   };
 
@@ -156,6 +183,16 @@
     return data;
   }
 
+  function activeAccountQuery(paramName = 'puuid') {
+    return state.activePuuid ? `${paramName}=${encodeURIComponent(state.activePuuid)}` : '';
+  }
+
+  function appendPuuidParam(url, paramName = 'puuid') {
+    const qp = activeAccountQuery(paramName);
+    if (!qp) return url;
+    return url + (url.includes('?') ? '&' : '?') + qp;
+  }
+
   function stopLiveClock() {
     if (state.liveTimerInterval) {
       clearInterval(state.liveTimerInterval);
@@ -177,15 +214,176 @@
     state.liveTimerInterval = setInterval(tick, 1000);
   }
 
+  /* -------------------- Live Cooldown Timer -------------------- */
+
+  function getActiveCooldownRemainingSec() {
+    if (!state.activePuuid) return 0;
+    const until = state.liveCooldownUntilByPuuid.get(state.activePuuid) || 0;
+    return Math.max(0, Math.ceil((until - Date.now()) / 1000));
+  }
+
+  function setAccountCooldown(puuid, remainingSec) {
+    if (!puuid) return;
+    if (remainingSec > 0) {
+      state.liveCooldownUntilByPuuid.set(puuid, Date.now() + remainingSec * 1000);
+    } else {
+      state.liveCooldownUntilByPuuid.delete(puuid);
+    }
+    renderCooldownButton();
+    ensureCooldownTicker();
+  }
+
+  function renderCooldownButton() {
+    const rem = getActiveCooldownRemainingSec();
+    if (rem > 0) {
+      els.checkLiveBtn.disabled = true;
+      els.checkLiveBtn.textContent = `Lobiyi Kontrol Et (${rem}s)`;
+    } else {
+      els.checkLiveBtn.disabled = false;
+      els.checkLiveBtn.textContent = 'Lobiyi Kontrol Et';
+    }
+  }
+
+  function ensureCooldownTicker() {
+    if (state.cooldownTickTimer) return;
+    state.cooldownTickTimer = setInterval(() => {
+      const now = Date.now();
+      let anyActive = false;
+      for (const [puuid, until] of state.liveCooldownUntilByPuuid.entries()) {
+        if (until <= now) {
+          state.liveCooldownUntilByPuuid.delete(puuid);
+        } else {
+          anyActive = true;
+        }
+      }
+      renderCooldownButton();
+      if (!anyActive) {
+        clearInterval(state.cooldownTickTimer);
+        state.cooldownTickTimer = null;
+      }
+    }, 300);
+  }
+
+  /* -------------------- Account Tabs -------------------- */
+
+  function renderAccountTabs() {
+    const accounts = state.accounts || [];
+    if (!accounts.length) {
+      els.accountTabs.innerHTML = `
+        <div class="account-tab active">
+          <span class="tab-label">Hesap yok</span>
+        </div>
+      `;
+      return;
+    }
+
+    const canClose = accounts.length > 1;
+    els.accountTabs.innerHTML = accounts.map((acc) => {
+      const isActive = acc.puuid === state.activePuuid;
+      const isSyncing = Boolean(acc.sync?.is_running) || ['discovering', 'backfilling', 'incremental', 'queued'].includes(acc.sync?.state);
+      const syncDot = isSyncing ? `<span class="tab-sync-dot" title="${esc(acc.sync?.phase_label || 'Senkronize ediliyor')}"></span>` : '';
+      const closeBtn = canClose
+        ? `<button type="button" class="tab-close-btn" data-close-puuid="${esc(acc.puuid)}" title="${esc(acc.riot_id)} sekmesini kapat" aria-label="${esc(acc.riot_id)} sekmesini kapat">&times;</button>`
+        : '';
+      return `
+        <div
+          class="account-tab ${isActive ? 'active' : ''}"
+          role="tab"
+          aria-selected="${isActive ? 'true' : 'false'}"
+          tabindex="0"
+          data-tab-puuid="${esc(acc.puuid)}"
+          title="${esc(acc.riot_id)} (${esc(acc.platform.toUpperCase())}) · ${acc.match_count ?? 0} maç"
+        >
+          ${syncDot}
+          <span class="tab-label">${esc(acc.riot_id)}</span>
+          <span class="account-region">${esc(acc.platform.toUpperCase())}</span>
+          ${closeBtn}
+        </div>
+      `;
+    }).join('');
+
+    els.accountTabs.querySelectorAll('[data-tab-puuid]').forEach((tabEl) => {
+      const targetPuuid = tabEl.dataset.tabPuuid;
+      tabEl.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close-puuid]')) return;
+        switchAccount(targetPuuid);
+      });
+      tabEl.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-close-puuid]')) {
+          e.preventDefault();
+          switchAccount(targetPuuid);
+        }
+      });
+    });
+
+    els.accountTabs.querySelectorAll('[data-close-puuid]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const puuid = btn.dataset.closePuuid;
+        const found = state.accounts.find((a) => a.puuid === puuid);
+        if (found) openRemoveAccountModal(found);
+      });
+    });
+  }
+
+  async function switchAccount(puuid) {
+    if (!puuid || puuid === state.activePuuid) return;
+    state.activePuuid = puuid;
+    try {
+      localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, puuid);
+    } catch {
+      // Ignore storage errors
+    }
+
+    state.switchSeq += 1;
+    const seq = state.switchSeq;
+    state.isPreviewMode = false;
+    state.expandedPuuids.clear();
+    state.encounters.offset = 0;
+
+    renderAccountTabs();
+    renderCooldownButton();
+
+    els.liveContainer.innerHTML = `
+      <div class="state-panel loading-state">
+        <span class="mini-spinner" aria-hidden="true"></span>
+        <span>Aktif hesap verileri yükleniyor…</span>
+      </div>
+    `;
+    els.encountersBody.innerHTML = `<tr><td colspan="7" class="table-empty">Veriler yükleniyor…</td></tr>`;
+
+    await loadOverview(seq).catch(() => {});
+    if (seq !== state.switchSeq) return;
+    await Promise.allSettled([
+      loadEncounters(true, seq),
+      checkLiveGame(true, seq),
+    ]);
+  }
+
   /* -------------------- Overview & Sync -------------------- */
 
-  async function loadOverview() {
-    const data = await apiFetch('/api/overview');
-    state.overview = data;
+  async function loadOverview(seq = state.switchSeq) {
+    const data = await apiFetch(appendPuuidParam('/api/overview'));
+    if (seq !== state.switchSeq) return;
 
-    els.accountRiotId.textContent = data.account?.riot_id || 'JitanX#SFO';
-    els.accountPlatform.textContent = (data.account?.platform || 'na1').toUpperCase();
+    state.overview = data;
+    if (Array.isArray(data.accounts)) {
+      state.accounts = data.accounts;
+    }
+    if (data.live_cooldown_seconds) {
+      state.liveCooldownSeconds = data.live_cooldown_seconds;
+    }
+    if (data.account?.puuid && (!state.activePuuid || !state.accounts.some((a) => a.puuid === state.activePuuid))) {
+      state.activePuuid = data.account.puuid;
+      try {
+        localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, state.activePuuid);
+      } catch {}
+    }
+
+    const riotId = data.account?.riot_id || 'JitanX#SFO';
+    document.title = `LoL Karşılaşma & Canlı Lobi Takip — ${riotId}`;
     els.footerMeta.textContent = `Data Dragon ${data.ddragon_version || '—'}`;
+    renderAccountTabs();
 
     const s = data.stats || {};
     els.statTotalMatches.textContent = String(s.total_matches ?? 0);
@@ -206,16 +404,16 @@
     }
     els.statNickChanged.textContent = String(s.nick_changed_players ?? 0);
 
-    applySyncState(data.sync);
+    applySyncState(data.sync, state.accounts.some((a) => a.sync?.is_running));
   }
 
-  function applySyncState(sync) {
+  function applySyncState(sync, anyAccountBusy = false) {
     if (!sync) return;
     const st = sync.state || 'idle';
-    const isBusy = Boolean(sync.is_running) || ['discovering', 'backfilling', 'incremental'].includes(st);
+    const isActiveBusy = Boolean(sync.is_running) || ['discovering', 'backfilling', 'incremental', 'queued'].includes(st);
     const isKeyProblem = ['api_key_expired', 'unconfigured'].includes(st);
 
-    els.syncStatusDot.className = 'status-dot ' + (isKeyProblem || st === 'error' ? 'error' : isBusy ? 'busy' : 'ok');
+    els.syncStatusDot.className = 'status-dot ' + (isKeyProblem || st === 'error' ? 'error' : isActiveBusy ? 'busy' : 'ok');
     if (isKeyProblem) {
       els.syncIndicatorText.textContent = 'API Key Gerekli';
       els.apiKeyBanner.classList.remove('hidden');
@@ -224,14 +422,14 @@
       }
     } else {
       els.apiKeyBanner.classList.add('hidden');
-      els.syncIndicatorText.textContent = isBusy
-        ? (sync.rate_limit_wait_sec > 0 ? `Rate limit (${sync.rate_limit_wait_sec}s)` : 'Senkronize ediliyor…')
+      els.syncIndicatorText.textContent = isActiveBusy
+        ? (sync.rate_limit_wait_sec > 0 ? `Rate limit (${sync.rate_limit_wait_sec}s)` : (st === 'queued' ? 'Sırada…' : 'Senkronize ediliyor…'))
         : `${sync.total_in_db ?? 0} maç arşivde`;
     }
 
-    if (isBusy || sync.rate_limit_wait_sec > 0) {
+    if (isActiveBusy || sync.rate_limit_wait_sec > 0) {
       els.syncProgressBar.classList.remove('hidden');
-      els.syncPhaseLabel.textContent = sync.phase_label || 'Senkronizasyon çalışıyor…';
+      els.syncPhaseLabel.textContent = `${sync.my_riot_id ? `${sync.my_riot_id} · ` : ''}${sync.phase_label || 'Senkronizasyon çalışıyor…'}`;
       const total = sync.total_discovered || 0;
       const done = total ? Math.max(0, total - (sync.remaining || 0)) : sync.total_in_db || 0;
       els.syncProgressMeta.textContent = total
@@ -242,25 +440,38 @@
         <span>Yeni indirilen: <strong>+${sync.fetched_this_run ?? 0}</strong> · Kalan: <strong>${sync.remaining ?? 0}</strong></span>
         <span class="mono">${sync.rate_limit_wait_sec > 0 ? `429 Retry-After: ${sync.rate_limit_wait_sec} sn` : formatEta(sync.eta_seconds)}</span>
       `;
-      ensureSyncPolling();
     } else {
       els.syncProgressBar.classList.add('hidden');
+    }
+
+    if (isActiveBusy || anyAccountBusy || sync.rate_limit_wait_sec > 0) {
+      ensureSyncPolling();
+    } else {
       stopSyncPolling();
     }
 
-    if (state.lastKnownMatchCount !== -1 && (sync.total_in_db ?? 0) > state.lastKnownMatchCount) {
-      loadEncounters(false);
+    const puuid = sync.my_puuid || state.activePuuid;
+    if (puuid) {
+      const prevCount = state.lastKnownMatchCountByPuuid.get(puuid);
+      const curCount = sync.total_in_db ?? 0;
+      if (prevCount !== undefined && curCount > prevCount && puuid === state.activePuuid) {
+        loadEncounters(false);
+      }
+      state.lastKnownMatchCountByPuuid.set(puuid, curCount);
     }
-    state.lastKnownMatchCount = sync.total_in_db ?? 0;
   }
 
   function ensureSyncPolling() {
     if (state.syncPollTimer) return;
     state.syncPollTimer = setInterval(async () => {
       try {
-        const sync = await apiFetch('/api/sync/status');
-        applySyncState(sync);
-        if (!sync.is_running && !['discovering', 'backfilling', 'incremental'].includes(sync.state)) {
+        const res = await apiFetch(appendPuuidParam('/api/sync/status'));
+        if (Array.isArray(res.accounts)) {
+          state.accounts = res.accounts;
+          renderAccountTabs();
+        }
+        applySyncState(res, Boolean(res.any_running));
+        if (!res.any_running && !res.is_running && !['discovering', 'backfilling', 'incremental', 'queued'].includes(res.state)) {
           stopSyncPolling();
           await loadOverview();
           await loadEncounters(false);
@@ -375,9 +586,7 @@
             const oldNicksHtml = enc.previous_names && enc.previous_names.length
               ? `<span class="old-nicks">(eski nick: ${esc(enc.previous_names.join(', '))})</span>`
               : '';
-            const nthLabel = data.is_preview
-              ? `${enc.next_encounter_number}. Karşılaşma`
-              : `${enc.next_encounter_number}. Karşılaşma`;
+            const nthLabel = `${enc.next_encounter_number}. Karşılaşma`;
             return `
               <article class="encounter-alert-card">
                 <div class="alert-card-head">
@@ -486,6 +695,8 @@
       syncBadgeHtml = `<div class="sync-feedback-line added">+${syncInfo.added_matches} yeni maç otomatik olarak arşive eklendi</div>`;
     } else if (syncInfo?.status === 'busy') {
       syncBadgeHtml = `<div class="sync-feedback-line">Arka plan backfill çalışıyor; canlı kontrol aktif.</div>`;
+    } else if (data.cached && data.cooldown_remaining_sec > 0) {
+      syncBadgeHtml = `<div class="sync-feedback-line">Son kontrol: ${esc(formatDateTime(data.checked_at))} · Önbellek (${data.cooldown_remaining_sec} sn bekleme)</div>`;
     } else {
       syncBadgeHtml = `<div class="sync-feedback-line">Son kontrol: ${esc(formatDateTime(data.checked_at))} · Arşiv güncel</div>`;
     }
@@ -516,7 +727,7 @@
               <h3>${esc(data.message || 'Şu an aktif maç bulunamadı')}</h3>
             </div>
             <p class="idle-copy">
-              Maça girdiğinizde <strong>Yenile</strong> veya <strong>Lobiyi Kontrol Et</strong> butonuna basmanız yeterli; 9 oyuncu anında kalıcı PUUID arşivinizde taranır ve geçmişiniz olanlar yüksek görünürlüklü uyarı kartıyla listelenir.
+              Maça girdiğinizde <strong>Yenile</strong> veya <strong>Lobiyi Kontrol Et</strong> butonuna basmanız yeterli; 9 oyuncu anında kalıcı PUUID arşivinizde taranır. Rate limit koruması için canlı kontroller ${state.liveCooldownSeconds} saniye bekleme sürelidir.
             </p>
             ${syncBadgeHtml}
           </div>
@@ -533,33 +744,47 @@
     });
   }
 
-  async function checkLiveGame(includeSync = true) {
+  async function checkLiveGame(includeSync = true, seq = state.switchSeq) {
+    const targetPuuid = state.activePuuid;
     state.isPreviewMode = false;
     els.checkLiveBtn.disabled = true;
     try {
-      const data = await apiFetch(`/api/live?sync=${includeSync ? 'true' : 'false'}`);
+      const url = appendPuuidParam(`/api/live?sync=${includeSync ? 'true' : 'false'}`);
+      const data = await apiFetch(url);
+      if (seq !== state.switchSeq) return;
+
+      const resolvedPuuid = data.account_puuid || targetPuuid;
+      if (resolvedPuuid && data.cooldown_remaining_sec !== undefined) {
+        setAccountCooldown(resolvedPuuid, Number(data.cooldown_remaining_sec) || 0);
+      }
+
       if (data.in_game) {
         renderActiveLobby(data);
       } else {
         renderIdleLobby(data);
       }
-      if (data.incremental_sync?.added_matches > 0) {
+      if (!data.cached && data.incremental_sync?.added_matches > 0) {
         showToast(`${data.incremental_sync.added_matches} yeni maç arşive eklendi.`);
-        await loadOverview();
-        await loadEncounters(false);
+        await loadOverview(seq);
+        await loadEncounters(false, seq);
       }
     } catch (err) {
-      els.liveContainer.innerHTML = `<div class="state-panel" style="color:#f4a4a4">Canlı lobi kontrolü başarısız: ${esc(err.message)}</div>`;
+      if (seq === state.switchSeq) {
+        els.liveContainer.innerHTML = `<div class="state-panel" style="color:#f4a4a4">Canlı lobi kontrolü başarısız: ${esc(err.message)}</div>`;
+      }
     } finally {
-      els.checkLiveBtn.disabled = false;
+      renderCooldownButton();
     }
   }
 
   async function loadLobbyPreview(matchId = null) {
     state.isPreviewMode = true;
-    const qs = matchId ? `?match_id=${encodeURIComponent(matchId)}` : '';
+    const base = appendPuuidParam('/api/live/preview');
+    const url = matchId
+      ? base + (base.includes('?') ? '&' : '?') + `match_id=${encodeURIComponent(matchId)}`
+      : base;
     try {
-      const data = await apiFetch(`/api/live/preview${qs}`);
+      const data = await apiFetch(url);
       if (data.in_game) {
         renderActiveLobby(data);
         showToast('Son maç önizleme modunda açıldı.');
@@ -575,6 +800,7 @@
 
   function buildEncountersQuery() {
     const p = new URLSearchParams();
+    if (state.activePuuid) p.set('puuid', state.activePuuid);
     if (state.encounters.search) p.set('search', state.encounters.search);
     if (state.encounters.relation !== 'all') p.set('relation', state.encounters.relation);
     p.set('min_games', String(state.encounters.minGames));
@@ -586,12 +812,13 @@
     return p.toString();
   }
 
-  async function loadEncounters(resetOffset = true) {
+  async function loadEncounters(resetOffset = true, seq = state.switchSeq) {
     if (resetOffset) {
       state.encounters.offset = 0;
     }
     try {
       const data = await apiFetch(`/api/encounters?${buildEncountersQuery()}`);
+      if (seq !== state.switchSeq) return;
       state.encounters.total = data.total;
       if (resetOffset) {
         state.encounters.items = data.items || [];
@@ -602,7 +829,9 @@
       }
       renderEncountersTable();
     } catch (err) {
-      els.encountersBody.innerHTML = `<tr><td colspan="7" class="table-empty" style="color:#f4a4a4">Hata: ${esc(err.message)}</td></tr>`;
+      if (seq === state.switchSeq) {
+        els.encountersBody.innerHTML = `<tr><td colspan="7" class="table-empty" style="color:#f4a4a4">Hata: ${esc(err.message)}</td></tr>`;
+      }
     }
   }
 
@@ -718,13 +947,125 @@
     state.expandedPuuids.set(puuid, null);
     renderEncountersTable();
     try {
-      const detail = await apiFetch(`/api/encounters/${encodeURIComponent(puuid)}`);
+      const url = appendPuuidParam(`/api/encounters/${encodeURIComponent(puuid)}`, 'account_puuid');
+      const detail = await apiFetch(url);
       state.expandedPuuids.set(puuid, detail);
       renderEncountersTable();
     } catch (err) {
       state.expandedPuuids.delete(puuid);
       showToast(`Detay yüklenemedi: ${err.message}`, 'err');
       renderEncountersTable();
+    }
+  }
+
+  /* -------------------- Add / Remove Account Modals -------------------- */
+
+  function openAddAccountModal() {
+    els.addAccountFeedback.classList.add('hidden');
+    els.addGameName.value = '';
+    els.addTagLine.value = '';
+    els.addPlatform.value = 'tr1';
+    els.addAccountModal.classList.remove('hidden');
+    setTimeout(() => els.addGameName.focus(), 40);
+  }
+
+  function closeAddAccountModal() {
+    els.addAccountModal.classList.add('hidden');
+  }
+
+  function handleRiotIdSmartSplit() {
+    const val = els.addGameName.value;
+    if (val.includes('#')) {
+      const idx = val.indexOf('#');
+      const gn = val.slice(0, idx).trim();
+      const tl = val.slice(idx + 1).replace(/#/g, '').trim();
+      els.addGameName.value = gn;
+      if (tl) els.addTagLine.value = tl;
+    }
+  }
+
+  async function handleAddAccountSubmit(e) {
+    e.preventDefault();
+    handleRiotIdSmartSplit();
+    const gameName = els.addGameName.value.trim();
+    const tagLine = els.addTagLine.value.trim().replace(/^#/, '');
+    const platform = els.addPlatform.value;
+    if (!gameName || !tagLine) {
+      els.addAccountFeedback.className = 'form-feedback error';
+      els.addAccountFeedback.textContent = 'Lütfen geçerli bir Game Name ve Tagline girin.';
+      els.addAccountFeedback.classList.remove('hidden');
+      return;
+    }
+
+    els.saveAddAccountBtn.disabled = true;
+    els.saveAddAccountBtn.textContent = 'Doğrulanıyor…';
+    els.addAccountFeedback.classList.add('hidden');
+
+    try {
+      const res = await apiFetch('/api/accounts', {
+        method: 'POST',
+        body: JSON.stringify({ game_name: gameName, tag_line: tagLine, platform }),
+      });
+      state.accounts = res.accounts || [];
+      const newAcc = res.account;
+      showToast(`${newAcc.riot_id} (${newAcc.platform.toUpperCase()}) eklendi; eksik maçlar indiriliyor.`);
+      closeAddAccountModal();
+      if (newAcc?.puuid) {
+        state.activePuuid = '';
+        await switchAccount(newAcc.puuid);
+        ensureSyncPolling();
+      } else {
+        renderAccountTabs();
+      }
+    } catch (err) {
+      els.addAccountFeedback.className = 'form-feedback error';
+      els.addAccountFeedback.textContent = err.message;
+      els.addAccountFeedback.classList.remove('hidden');
+    } finally {
+      els.saveAddAccountBtn.disabled = false;
+      els.saveAddAccountBtn.textContent = 'Doğrula ve Ekle';
+    }
+  }
+
+  function openRemoveAccountModal(acc) {
+    state.pendingRemoveAccount = acc;
+    els.removeAccountFeedback.classList.add('hidden');
+    els.removeAccountCopy.innerHTML = `<strong>${esc(acc.riot_id)} (${esc(acc.platform.toUpperCase())})</strong> hesabı üst sekmeden kapatılacak.`;
+    els.removeAccountModal.classList.remove('hidden');
+  }
+
+  function closeRemoveAccountModal() {
+    state.pendingRemoveAccount = null;
+    els.removeAccountModal.classList.add('hidden');
+  }
+
+  async function handleConfirmRemoveAccount() {
+    const acc = state.pendingRemoveAccount;
+    if (!acc) return;
+    els.confirmRemoveAccountBtn.disabled = true;
+    els.removeAccountFeedback.classList.add('hidden');
+    try {
+      const res = await apiFetch(`/api/accounts/${encodeURIComponent(acc.puuid)}`, {
+        method: 'DELETE',
+      });
+      state.accounts = res.accounts || [];
+      state.liveCooldownUntilByPuuid.delete(acc.puuid);
+      state.lastKnownMatchCountByPuuid.delete(acc.puuid);
+      showToast(`${acc.riot_id} sekmesi kapatıldı (arşiv korundu).`);
+      closeRemoveAccountModal();
+
+      if (state.activePuuid === acc.puuid && state.accounts.length > 0) {
+        state.activePuuid = '';
+        await switchAccount(state.accounts[0].puuid);
+      } else {
+        renderAccountTabs();
+      }
+    } catch (err) {
+      els.removeAccountFeedback.className = 'form-feedback error';
+      els.removeAccountFeedback.textContent = err.message;
+      els.removeAccountFeedback.classList.remove('hidden');
+    } finally {
+      els.confirmRemoveAccountBtn.disabled = false;
     }
   }
 
@@ -769,6 +1110,8 @@
           platform: els.cfgPlatform.value,
         }),
       });
+      state.liveCooldownUntilByPuuid.clear();
+      renderCooldownButton();
       els.apiKeyFeedback.className = 'form-feedback success';
       els.apiKeyFeedback.textContent = `Başarılı! ${res.riot_id} doğrulandı (${res.masked_api_key}). Senkronizasyon başlatıldı.`;
       els.apiKeyFeedback.classList.remove('hidden');
@@ -811,9 +1154,13 @@
 
     els.runBackfillBtn.addEventListener('click', async () => {
       try {
-        const res = await apiFetch('/api/sync/backfill', { method: 'POST' });
-        showToast(res.started ? 'Tam arşiv taraması başlatıldı.' : 'Tarama zaten çalışıyor.');
-        applySyncState(res.sync);
+        const res = await apiFetch(appendPuuidParam('/api/sync/backfill'), { method: 'POST' });
+        if (Array.isArray(res.accounts)) {
+          state.accounts = res.accounts;
+          renderAccountTabs();
+        }
+        showToast(res.started ? 'Eksik maç ve nick taraması başlatıldı.' : 'Tarama zaten çalışıyor veya sırada.');
+        applySyncState(res.sync, true);
       } catch (err) {
         showToast(err.message, 'err');
       }
@@ -877,6 +1224,7 @@
       loadEncounters(false);
     });
 
+    // Modals
     els.openApiKeyBtn.addEventListener('click', openApiKeyModal);
     els.bannerUpdateKeyBtn.addEventListener('click', openApiKeyModal);
     els.closeApiKeyModal.addEventListener('click', closeApiKeyModal);
@@ -884,16 +1232,39 @@
     els.apiKeyModal.addEventListener('click', (e) => {
       if (e.target === els.apiKeyModal) closeApiKeyModal();
     });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !els.apiKeyModal.classList.contains('hidden')) {
-        closeApiKeyModal();
-      }
-    });
     els.apiKeyForm.addEventListener('submit', handleApiKeySubmit);
+
+    els.addAccountBtn.addEventListener('click', openAddAccountModal);
+    els.closeAddAccountModal.addEventListener('click', closeAddAccountModal);
+    els.cancelAddAccountBtn.addEventListener('click', closeAddAccountModal);
+    els.addAccountModal.addEventListener('click', (e) => {
+      if (e.target === els.addAccountModal) closeAddAccountModal();
+    });
+    els.addGameName.addEventListener('input', handleRiotIdSmartSplit);
+    els.addAccountForm.addEventListener('submit', handleAddAccountSubmit);
+
+    els.closeRemoveAccountModal.addEventListener('click', closeRemoveAccountModal);
+    els.cancelRemoveAccountBtn.addEventListener('click', closeRemoveAccountModal);
+    els.removeAccountModal.addEventListener('click', (e) => {
+      if (e.target === els.removeAccountModal) closeRemoveAccountModal();
+    });
+    els.confirmRemoveAccountBtn.addEventListener('click', handleConfirmRemoveAccount);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!els.apiKeyModal.classList.contains('hidden')) closeApiKeyModal();
+      if (!els.addAccountModal.classList.contains('hidden')) closeAddAccountModal();
+      if (!els.removeAccountModal.classList.contains('hidden')) closeRemoveAccountModal();
+    });
   }
 
   async function init() {
     bindEvents();
+    try {
+      const saved = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+      if (saved) state.activePuuid = saved;
+    } catch {}
+
     await loadOverview().catch(() => {});
     await Promise.allSettled([
       loadEncounters(true),

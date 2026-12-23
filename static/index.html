@@ -22,9 +22,22 @@
             <span class="brand-sub">Karşılaşma &amp; Lobi Takip</span>
           </span>
         </a>
-        <div class="account-chip" id="accountChip" title="Takip edilen kalıcı Riot hesabı">
-          <span id="accountRiotId">Yükleniyor…</span>
-          <span class="account-region" id="accountPlatform">NA1</span>
+        <div class="account-tabs-wrap" aria-label="Takip edilen hesaplar">
+          <div class="account-tabs" id="accountTabs" role="tablist">
+            <div class="account-tab active">
+              <span class="tab-label">Yükleniyor…</span>
+              <span class="account-region">NA1</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="account-add-btn"
+            id="addAccountBtn"
+            title="Yeni hesap ekle"
+            aria-label="Yeni hesap ekle"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
         </div>
       </div>
 
@@ -291,6 +304,94 @@
           <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Doğrula ve Kaydet</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Add Account Modal -->
+  <div class="modal-backdrop hidden" id="addAccountModal" role="dialog" aria-modal="true" aria-labelledby="addAccountModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="addAccountModalTitle">Yeni Hesap Ekle</h3>
+          <p class="modal-subtitle">Hesap Riot Account-v1 üzerinden doğrulanır ve maç geçmişi yalnızca eksik (yeni) maçlar çekilerek SQLite arşivine eklenir.</p>
+        </div>
+        <button type="button" class="modal-close" id="closeAddAccountModal" aria-label="Kapat">&times;</button>
+      </div>
+
+      <form id="addAccountForm" class="modal-form">
+        <div class="form-field">
+          <label for="addGameName">Riot ID (Game Name # Tagline)</label>
+          <div class="riot-id-row">
+            <input
+              type="text"
+              id="addGameName"
+              placeholder="JitanX veya JitanX#TR1"
+              required
+              autocomplete="off"
+            />
+            <span class="riot-id-hash" aria-hidden="true">#</span>
+            <input
+              type="text"
+              id="addTagLine"
+              placeholder="TR1"
+              required
+              autocomplete="off"
+            />
+          </div>
+          <span class="field-hint">Game Name alanına <code>Isim#TAG</code> yapıştırırsanız otomatik ayrılır.</span>
+        </div>
+
+        <div class="form-field">
+          <label for="addPlatform">Sunucu (Platform)</label>
+          <select id="addPlatform" required>
+            <option value="tr1">TR1 (Europe)</option>
+            <option value="na1">NA1 (Americas)</option>
+            <option value="euw1">EUW1 (Europe)</option>
+            <option value="eun1">EUN1 (Europe)</option>
+            <option value="kr">KR (Asia)</option>
+            <option value="jp1">JP1 (Asia)</option>
+            <option value="br1">BR1 (Americas)</option>
+            <option value="la1">LA1 (Americas)</option>
+            <option value="la2">LA2 (Americas)</option>
+            <option value="oc1">OC1 (SEA)</option>
+            <option value="ru">RU (Europe)</option>
+            <option value="me1">ME1 (Europe)</option>
+            <option value="sg2">SG2 (SEA)</option>
+            <option value="tw2">TW2 (SEA)</option>
+            <option value="vn2">VN2 (SEA)</option>
+            <option value="th2">TH2 (SEA)</option>
+            <option value="ph2">PH2 (SEA)</option>
+          </select>
+        </div>
+
+        <div class="form-feedback hidden" id="addAccountFeedback"></div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="cancelAddAccountBtn">İptal</button>
+          <button type="submit" class="btn btn-primary" id="saveAddAccountBtn">Doğrula ve Ekle</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Remove Account Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="removeAccountModal" role="dialog" aria-modal="true" aria-labelledby="removeAccountModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="removeAccountModalTitle">Hesap Sekmesini Kapat</h3>
+          <p class="modal-subtitle" id="removeAccountCopy">Bu hesap üst sekmeden kaldırılacak.</p>
+        </div>
+        <button type="button" class="modal-close" id="closeRemoveAccountModal" aria-label="Kapat">&times;</button>
+      </div>
+      <p style="margin:0;font-size:12.5px;color:var(--text-muted)">
+        Veritabanında arşivlenmiş maçlar <strong>silinmez</strong>. İleride aynı hesabı tekrar eklerseniz yalnızca eksik yeni maçlar indirilir.
+      </p>
+      <div class="form-feedback hidden" id="removeAccountFeedback"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" id="cancelRemoveAccountBtn">İptal</button>
+        <button type="button" class="btn btn-danger" id="confirmRemoveAccountBtn">Sekmeyi Kapat</button>
+      </div>
     </div>
   </div>
 

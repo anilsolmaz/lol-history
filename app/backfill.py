@@ -1,4 +1,4 @@
-"""CLI entry point to run a full rate-limit-safe backfill into SQLite."""
+"""CLI entry point to run a full diff-only rate-limit-safe backfill for all tracked accounts."""
 
 from __future__ import annotations
 
@@ -26,56 +26,43 @@ async def _run() -> None:
     ddragon = DDragonCache()
     service = SyncService(settings, db, riot, ddragon)
 
-    async def log_progress() -> None:
-        last_line = ""
-        while True:
-            st = service.get_status()
-            line = (
-                f"[{st['state']}] {st['phase_label']} | "
-                f"db={st['total_in_db']} fetched={st['fetched_this_run']} "
-                f"remaining={st['remaining']} eta={st['eta_seconds']}s"
-            )
-            if line != last_line:
-                logger.info(line)
-                last_line = line
-            if st["state"] in ("completed", "api_key_expired", "error") and not st["is_running"]:
-                break
-            await asyncio.sleep(3.0)
-
     try:
         await ddragon.load()
-        watcher = asyncio.create_task(log_progress())
-        result = await service.run_backfill()
-        await asyncio.sleep(0.1)
-        watcher.cancel()
-        try:
-            await watcher
-        except asyncio.CancelledError:
-            pass
+        accounts = db.list_tracked_accounts()
+        targets = [a["puuid"] for a in accounts] if accounts else [None]
 
-        stats = db.get_overview_stats(service.my_puuid)
-        oldest = (
-            datetime.datetime.fromtimestamp(stats["oldest_match_at"] / 1000, datetime.timezone.utc).isoformat()
-            if stats["oldest_match_at"]
-            else "N/A"
-        )
-        newest = (
-            datetime.datetime.fromtimestamp(stats["newest_match_at"] / 1000, datetime.timezone.utc).isoformat()
-            if stats["newest_match_at"]
-            else "N/A"
-        )
-        logger.info("Backfill finished: %s", result)
-        logger.info(
-            "Summary -> total_matches=%d | wins=%d losses=%d | unique_players=%d | repeat_2+=%d | nick_changed=%d | range=%s .. %s",
-            stats["total_matches"],
-            stats["wins"],
-            stats["losses"],
-            stats["unique_players"],
-            stats["repeat_players"],
-            stats["nick_changed_players"],
-            oldest,
-            newest,
-        )
+        for target in targets:
+            label = target or f"{settings.riot_game_name}#{settings.riot_tag_line}"
+            logger.info("Starting diff-only backfill for account: %s", label)
+            result = await service.run_backfill(puuid=target)
+            resolved_puuid = result.get("puuid") or target or service.my_puuid
+            if not resolved_puuid:
+                logger.warning("Account failed: %s", result)
+                continue
+
+            stats = db.get_overview_stats(resolved_puuid)
+            oldest = (
+                datetime.datetime.fromtimestamp(stats["oldest_match_at"] / 1000, datetime.timezone.utc).isoformat()
+                if stats["oldest_match_at"]
+                else "N/A"
+            )
+            newest = (
+                datetime.datetime.fromtimestamp(stats["newest_match_at"] / 1000, datetime.timezone.utc).isoformat()
+                if stats["newest_match_at"]
+                else "N/A"
+            )
+            logger.info("Backfill finished: %s", result)
+            logger.info(
+                "Summary -> total_matches=%d | wins=%d losses=%d | unique_players=%d | repeat_2+=%d | nick_changed=%d | range=%s .. %s",
+                stats["total_matches"],
+                stats["wins"],
+                stats["losses"],
+                stats["unique_players"],
+                stats["repeat_players"],
+                stats["nick_changed_players"],
+                oldest,
+                newest,
+            )
     finally:
         await riot.close()
         db.close()

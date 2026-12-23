@@ -139,7 +139,21 @@ class Database:
                     FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS tracked_accounts (
+                    puuid TEXT PRIMARY KEY,
+                    game_name TEXT NOT NULL,
+                    tag_line TEXT NOT NULL,
+                    riot_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    added_at INTEGER NOT NULL,
+                    last_sync_at INTEGER,
+                    backfill_completed INTEGER NOT NULL DEFAULT 0
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_mp_puuid ON match_participants(puuid);
+                CREATE INDEX IF NOT EXISTS idx_mp_puuid_match ON match_participants(puuid, match_id);
                 CREATE INDEX IF NOT EXISTS idx_mp_match_id ON match_participants(match_id);
                 CREATE INDEX IF NOT EXISTS idx_mp_is_me ON match_participants(is_me);
                 CREATE INDEX IF NOT EXISTS idx_matches_creation ON matches(game_creation DESC);
@@ -180,6 +194,166 @@ class Database:
                 """,
                 (key, value, now_ms),
             )
+            self._conn.commit()
+
+    def list_tracked_accounts(self) -> list[dict[str, Any]]:
+        """Return all tracked accounts in tab order with their archived match counts."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT
+                    ta.puuid,
+                    ta.game_name,
+                    ta.tag_line,
+                    ta.riot_id,
+                    ta.platform,
+                    ta.region,
+                    ta.sort_order,
+                    ta.added_at,
+                    ta.last_sync_at,
+                    ta.backfill_completed,
+                    (
+                        SELECT COUNT(*)
+                        FROM match_participants mp
+                        WHERE mp.puuid = ta.puuid AND mp.is_bot = 0
+                    ) AS match_count
+                FROM tracked_accounts ta
+                ORDER BY ta.sort_order ASC, ta.added_at ASC
+                """
+            ).fetchall()
+            return [
+                {
+                    "puuid": str(r["puuid"]),
+                    "game_name": str(r["game_name"]),
+                    "tag_line": str(r["tag_line"]),
+                    "riot_id": str(r["riot_id"]),
+                    "platform": str(r["platform"]),
+                    "region": str(r["region"]),
+                    "sort_order": int(r["sort_order"]),
+                    "added_at": int(r["added_at"]),
+                    "last_sync_at": int(r["last_sync_at"]) if r["last_sync_at"] else None,
+                    "backfill_completed": bool(r["backfill_completed"]),
+                    "match_count": int(r["match_count"] or 0),
+                }
+                for r in rows
+            ]
+
+    def get_tracked_account(self, puuid: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute(
+                """
+                SELECT
+                    ta.puuid,
+                    ta.game_name,
+                    ta.tag_line,
+                    ta.riot_id,
+                    ta.platform,
+                    ta.region,
+                    ta.sort_order,
+                    ta.added_at,
+                    ta.last_sync_at,
+                    ta.backfill_completed,
+                    (
+                        SELECT COUNT(*)
+                        FROM match_participants mp
+                        WHERE mp.puuid = ta.puuid AND mp.is_bot = 0
+                    ) AS match_count
+                FROM tracked_accounts ta
+                WHERE ta.puuid = ?
+                """,
+                (puuid,),
+            ).fetchone()
+            if not r:
+                return None
+            return {
+                "puuid": str(r["puuid"]),
+                "game_name": str(r["game_name"]),
+                "tag_line": str(r["tag_line"]),
+                "riot_id": str(r["riot_id"]),
+                "platform": str(r["platform"]),
+                "region": str(r["region"]),
+                "sort_order": int(r["sort_order"]),
+                "added_at": int(r["added_at"]),
+                "last_sync_at": int(r["last_sync_at"]) if r["last_sync_at"] else None,
+                "backfill_completed": bool(r["backfill_completed"]),
+                "match_count": int(r["match_count"] or 0),
+            }
+
+    def upsert_tracked_account(
+        self,
+        puuid: str,
+        game_name: str,
+        tag_line: str,
+        platform: str,
+        region: str,
+        *,
+        backfill_completed: int | None = None,
+    ) -> dict[str, Any]:
+        """Add or update a tracked account while preserving tab order and added_at."""
+        gn = (game_name or "").strip()
+        tl = (tag_line or "").strip()
+        riot_id = _format_riot_id(gn, tl)
+        plat = (platform or "na1").strip().lower()
+        reg = (region or "americas").strip().lower()
+        now_ms = int(time.time() * 1000)
+
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT sort_order, added_at, backfill_completed FROM tracked_accounts WHERE puuid = ?",
+                (puuid,),
+            ).fetchone()
+            if existing:
+                bf = int(existing["backfill_completed"]) if backfill_completed is None else int(bool(backfill_completed))
+                self._conn.execute(
+                    """
+                    UPDATE tracked_accounts
+                    SET game_name = ?, tag_line = ?, riot_id = ?, platform = ?, region = ?,
+                        backfill_completed = ?
+                    WHERE puuid = ?
+                    """,
+                    (gn, tl, riot_id, plat, reg, bf, puuid),
+                )
+            else:
+                max_row = self._conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM tracked_accounts"
+                ).fetchone()
+                next_order = int(max_row["next_order"] or 0)
+                bf = 0 if backfill_completed is None else int(bool(backfill_completed))
+                self._conn.execute(
+                    """
+                    INSERT INTO tracked_accounts (
+                        puuid, game_name, tag_line, riot_id, platform, region,
+                        sort_order, added_at, last_sync_at, backfill_completed
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (puuid, gn, tl, riot_id, plat, reg, next_order, now_ms, bf),
+                )
+            self._conn.commit()
+        return self.get_tracked_account(puuid)  # type: ignore[return-value]
+
+    def remove_tracked_account(self, puuid: str) -> bool:
+        """Remove an account from tracked_accounts while keeping all archived matches intact."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM tracked_accounts WHERE puuid = ?",
+                (puuid,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def mark_account_synced(self, puuid: str, *, backfill_completed: bool | None = None) -> None:
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            if backfill_completed is None:
+                self._conn.execute(
+                    "UPDATE tracked_accounts SET last_sync_at = ? WHERE puuid = ?",
+                    (now_ms, puuid),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE tracked_accounts SET last_sync_at = ?, backfill_completed = ? WHERE puuid = ?",
+                    (now_ms, int(bool(backfill_completed)), puuid),
+                )
             self._conn.commit()
 
     def get_stored_match_ids(self) -> set[str]:
@@ -437,39 +611,41 @@ class Database:
                 """
                 SELECT
                     COUNT(*) AS total_matches,
-                    SUM(CASE WHEN my_win = 1 AND is_remake = 0 THEN 1 ELSE 0 END) AS wins,
-                    SUM(CASE WHEN my_win = 0 AND is_remake = 0 THEN 1 ELSE 0 END) AS losses,
-                    SUM(CASE WHEN is_remake = 1 THEN 1 ELSE 0 END) AS remakes,
-                    MIN(game_creation) AS oldest_match_at,
-                    MAX(game_creation) AS newest_match_at
-                FROM matches
-                WHERE my_puuid = ?
+                    SUM(CASE WHEN me.win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS wins,
+                    SUM(CASE WHEN me.win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS losses,
+                    SUM(CASE WHEN m.is_remake = 1 THEN 1 ELSE 0 END) AS remakes,
+                    MIN(m.game_creation) AS oldest_match_at,
+                    MAX(m.game_creation) AS newest_match_at
+                FROM matches m
+                JOIN match_participants me ON me.match_id = m.match_id AND me.puuid = ?
                 """,
                 (my_puuid,),
             ).fetchone()
 
-            unique_row = self._conn.execute(
+            unique_rows = self._conn.execute(
                 """
-                SELECT COUNT(DISTINCT mp.puuid) AS unique_players
+                SELECT DISTINCT mp.puuid AS puuid
                 FROM match_participants mp
-                JOIN matches m ON m.match_id = mp.match_id
-                WHERE m.my_puuid = ? AND mp.is_me = 0 AND mp.is_bot = 0
+                JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
+                WHERE mp.puuid != ? AND mp.is_bot = 0
                 """,
-                (my_puuid,),
-            ).fetchone()
+                (my_puuid, my_puuid),
+            ).fetchall()
+            encountered_puuids = [str(r["puuid"]) for r in unique_rows]
 
             repeat_rows = self._conn.execute(
                 """
                 SELECT mp.puuid, p.current_riot_id, COUNT(*) AS cnt
                 FROM match_participants mp
+                JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
                 JOIN matches m ON m.match_id = mp.match_id
                 JOIN players p ON p.puuid = mp.puuid
-                WHERE m.my_puuid = ? AND mp.is_me = 0 AND mp.is_bot = 0
+                WHERE mp.puuid != ? AND mp.is_bot = 0
                 GROUP BY mp.puuid
                 HAVING COUNT(*) >= 2
                 ORDER BY cnt DESC, MAX(m.game_creation) DESC
                 """,
-                (my_puuid,),
+                (my_puuid, my_puuid),
             ).fetchall()
 
             total_matches = int(match_row["total_matches"] or 0)
@@ -480,7 +656,7 @@ class Database:
         prev_map = self._previous_names_map([str(r["puuid"]) for r in repeat_rows])
         nick_changed_repeat = sum(1 for r in repeat_rows if prev_map.get(str(r["puuid"])))
 
-        all_prev_map = self._previous_names_map()
+        all_prev_map = self._previous_names_map(encountered_puuids) if encountered_puuids else {}
         nick_changed_total = sum(1 for puuid, names in all_prev_map.items() if puuid != my_puuid and names)
 
         most_enc = None
@@ -500,7 +676,7 @@ class Database:
             "win_rate": round((wins / (wins + losses)) * 100, 1) if (wins + losses) else 0.0,
             "oldest_match_at": int(match_row["oldest_match_at"]) if match_row["oldest_match_at"] else None,
             "newest_match_at": int(match_row["newest_match_at"]) if match_row["newest_match_at"] else None,
-            "unique_players": int(unique_row["unique_players"] or 0),
+            "unique_players": len(encountered_puuids),
             "repeat_players": len(repeat_rows),
             "nick_changed_players": nick_changed_total,
             "nick_changed_repeat_players": nick_changed_repeat,
@@ -544,14 +720,14 @@ class Database:
                     m.game_creation,
                     m.game_duration,
                     m.queue_id,
-                    m.my_win,
+                    me.win AS my_win,
                     m.is_remake,
-                    m.my_champion_id,
-                    m.my_champion_name,
-                    m.my_kills,
-                    m.my_deaths,
-                    m.my_assists,
-                    mp.same_team_as_me,
+                    me.champion_id AS my_champion_id,
+                    me.champion_name AS my_champion_name,
+                    me.kills AS my_kills,
+                    me.deaths AS my_deaths,
+                    me.assists AS my_assists,
+                    CASE WHEN mp.team_id = me.team_id THEN 1 ELSE 0 END AS same_team_as_me,
                     mp.team_id,
                     mp.champion_id AS their_champion_id,
                     mp.champion_name AS their_champion_name,
@@ -561,9 +737,9 @@ class Database:
                     mp.riot_id AS their_riot_id,
                     mp.team_position AS their_position
                 FROM match_participants mp
+                JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
                 JOIN matches m ON m.match_id = mp.match_id
-                WHERE m.my_puuid = ?
-                  AND mp.puuid IN ({placeholders})
+                WHERE mp.puuid IN ({placeholders})
                   AND mp.is_bot = 0
                   {exclude_clause}
                 ORDER BY m.game_creation DESC
@@ -683,8 +859,8 @@ class Database:
         offset: int = 0,
     ) -> dict[str, Any]:
         """Query all repeatedly encountered players with Unicode-safe alias search and filters."""
-        where_parts = ["m.my_puuid = ?", "mp.is_me = 0", "mp.is_bot = 0"]
-        params: list[Any] = [my_puuid]
+        where_parts = ["mp.puuid != ?", "mp.is_bot = 0"]
+        params: list[Any] = [my_puuid, my_puuid]
 
         q_group = (queue_filter or "all").strip().lower()
         if q_group == "ranked":
@@ -729,19 +905,20 @@ class Database:
                     mp.puuid,
                     p.current_riot_id,
                     COUNT(*) AS total_games,
-                    SUM(CASE WHEN m.my_win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS my_wins,
-                    SUM(CASE WHEN m.my_win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS my_losses,
+                    SUM(CASE WHEN me.win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS my_wins,
+                    SUM(CASE WHEN me.win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS my_losses,
                     SUM(CASE WHEN m.is_remake = 1 THEN 1 ELSE 0 END) AS remakes,
-                    SUM(CASE WHEN mp.same_team_as_me = 1 THEN 1 ELSE 0 END) AS same_team_games,
-                    SUM(CASE WHEN mp.same_team_as_me = 1 AND m.my_win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS same_team_wins,
-                    SUM(CASE WHEN mp.same_team_as_me = 1 AND m.my_win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS same_team_losses,
-                    SUM(CASE WHEN mp.same_team_as_me = 0 THEN 1 ELSE 0 END) AS enemy_team_games,
-                    SUM(CASE WHEN mp.same_team_as_me = 0 AND m.my_win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_wins,
-                    SUM(CASE WHEN mp.same_team_as_me = 0 AND m.my_win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_losses,
+                    SUM(CASE WHEN mp.team_id = me.team_id THEN 1 ELSE 0 END) AS same_team_games,
+                    SUM(CASE WHEN mp.team_id = me.team_id AND me.win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS same_team_wins,
+                    SUM(CASE WHEN mp.team_id = me.team_id AND me.win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS same_team_losses,
+                    SUM(CASE WHEN mp.team_id != me.team_id THEN 1 ELSE 0 END) AS enemy_team_games,
+                    SUM(CASE WHEN mp.team_id != me.team_id AND me.win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_wins,
+                    SUM(CASE WHEN mp.team_id != me.team_id AND me.win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_losses,
                     MAX(m.game_creation) AS last_met_at,
                     MIN(m.game_creation) AS first_met_at,
                     GROUP_CONCAT(mp.champion_name, ',') AS champ_list
                 FROM match_participants mp
+                JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
                 JOIN matches m ON m.match_id = mp.match_id
                 JOIN players p ON p.puuid = mp.puuid
                 WHERE {where_sql}
@@ -867,12 +1044,14 @@ class Database:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT match_id, game_creation, game_duration, queue_id, game_mode,
-                       my_win, my_team_id, my_champion_id, my_champion_name,
-                       my_kills, my_deaths, my_assists, is_remake
-                FROM matches
-                WHERE my_puuid = ?
-                ORDER BY game_creation DESC
+                SELECT m.match_id, m.game_creation, m.game_duration, m.queue_id, m.game_mode,
+                       me.win AS my_win, me.team_id AS my_team_id,
+                       me.champion_id AS my_champion_id, me.champion_name AS my_champion_name,
+                       me.kills AS my_kills, me.deaths AS my_deaths, me.assists AS my_assists,
+                       m.is_remake
+                FROM matches m
+                JOIN match_participants me ON me.match_id = m.match_id AND me.puuid = ?
+                ORDER BY m.game_creation DESC
                 LIMIT ?
                 """,
                 (my_puuid, safe_limit),
@@ -900,12 +1079,23 @@ class Database:
         with self._lock:
             if match_id:
                 match_row = self._conn.execute(
-                    "SELECT * FROM matches WHERE match_id = ? AND my_puuid = ?",
-                    (match_id, my_puuid),
+                    """
+                    SELECT m.*, me.win AS perspective_win
+                    FROM matches m
+                    JOIN match_participants me ON me.match_id = m.match_id AND me.puuid = ?
+                    WHERE m.match_id = ?
+                    """,
+                    (my_puuid, match_id),
                 ).fetchone()
             else:
                 match_row = self._conn.execute(
-                    "SELECT * FROM matches WHERE my_puuid = ? ORDER BY game_creation DESC LIMIT 1",
+                    """
+                    SELECT m.*, me.win AS perspective_win
+                    FROM matches m
+                    JOIN match_participants me ON me.match_id = m.match_id AND me.puuid = ?
+                    ORDER BY m.game_creation DESC
+                    LIMIT 1
+                    """,
                     (my_puuid,),
                 ).fetchone()
             if not match_row:
@@ -915,20 +1105,26 @@ class Database:
                 """
                 SELECT * FROM match_participants
                 WHERE match_id = ?
-                ORDER BY team_id ASC, is_me DESC, kills DESC
+                ORDER BY team_id ASC, (puuid = ?) DESC, kills DESC
                 """,
-                (match_row["match_id"],),
+                (match_row["match_id"], my_puuid),
             ).fetchall()
 
+        match_dict = dict(match_row)
+        match_dict["my_win"] = match_dict.pop("perspective_win")
         return {
-            "match": dict(match_row),
+            "match": match_dict,
             "participants": [dict(p) for p in participants],
         }
 
     def get_oldest_match_creation(self, my_puuid: str) -> int | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT MIN(game_creation) AS oldest FROM matches WHERE my_puuid = ?",
+                """
+                SELECT MIN(m.game_creation) AS oldest
+                FROM matches m
+                JOIN match_participants me ON me.match_id = m.match_id AND me.puuid = ?
+                """,
                 (my_puuid,),
             ).fetchone()
             return int(row["oldest"]) if row and row["oldest"] else None
