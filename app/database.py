@@ -1,0 +1,934 @@
+"""SQLite WAL storage for matches, persistent PUUID identities, aliases, and encounter queries."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+import unicodedata
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from app.constants import QUEUE_GROUPS, get_queue_label
+
+
+def normalize_text(value: str | None) -> str:
+    """Fold Unicode case and strip combining diacritics for forgiving player search."""
+    if not value:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(value))
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return stripped.casefold().strip()
+
+
+def _format_riot_id(game_name: str, tag_line: str) -> str:
+    gn = (game_name or "Unknown").strip()
+    tl = (tag_line or "").strip()
+    return f"{gn}#{tl}" if tl else gn
+
+
+def _split_riot_id(riot_id: str) -> tuple[str, str]:
+    raw = (riot_id or "").strip()
+    if "#" in raw:
+        gn, tl = raw.split("#", 1)
+        return gn.strip(), tl.strip()
+    return raw, ""
+
+
+def _is_bot_puuid(puuid: str | None) -> bool:
+    if not puuid:
+        return True
+    p = puuid.strip()
+    return p == "BOT" or p.startswith("BOT_") or p == "0"
+
+
+class Database:
+    """Thread-safe SQLite WAL database wrapper for LoL encounter tracking."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            check_same_thread=False,
+            timeout=30.0,
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("u_norm", 1, normalize_text)
+        self._configure()
+        self.init_schema()
+
+    def _configure(self) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA busy_timeout=5000;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+
+    def init_schema(self) -> None:
+        with self._lock:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS players (
+                    puuid TEXT PRIMARY KEY,
+                    current_game_name TEXT NOT NULL,
+                    current_tag_line TEXT NOT NULL,
+                    current_riot_id TEXT NOT NULL,
+                    first_seen_at INTEGER NOT NULL,
+                    last_seen_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS player_aliases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    puuid TEXT NOT NULL,
+                    game_name TEXT NOT NULL,
+                    tag_line TEXT NOT NULL,
+                    riot_id TEXT NOT NULL,
+                    first_seen_at INTEGER NOT NULL,
+                    last_seen_at INTEGER NOT NULL,
+                    match_count INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(puuid, riot_id),
+                    FOREIGN KEY (puuid) REFERENCES players(puuid) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS matches (
+                    match_id TEXT PRIMARY KEY,
+                    game_creation INTEGER NOT NULL,
+                    game_duration INTEGER NOT NULL,
+                    queue_id INTEGER NOT NULL,
+                    game_mode TEXT,
+                    my_puuid TEXT NOT NULL,
+                    my_win INTEGER NOT NULL,
+                    my_team_id INTEGER NOT NULL,
+                    my_champion_id INTEGER NOT NULL,
+                    my_champion_name TEXT NOT NULL,
+                    my_kills INTEGER NOT NULL,
+                    my_deaths INTEGER NOT NULL,
+                    my_assists INTEGER NOT NULL,
+                    is_remake INTEGER NOT NULL DEFAULT 0,
+                    fetched_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS match_participants (
+                    match_id TEXT NOT NULL,
+                    puuid TEXT NOT NULL,
+                    riot_id TEXT NOT NULL,
+                    game_name TEXT NOT NULL,
+                    tag_line TEXT NOT NULL,
+                    team_id INTEGER NOT NULL,
+                    champion_id INTEGER NOT NULL,
+                    champion_name TEXT NOT NULL,
+                    kills INTEGER NOT NULL,
+                    deaths INTEGER NOT NULL,
+                    assists INTEGER NOT NULL,
+                    win INTEGER NOT NULL,
+                    team_position TEXT,
+                    cs INTEGER NOT NULL DEFAULT 0,
+                    is_me INTEGER NOT NULL DEFAULT 0,
+                    same_team_as_me INTEGER NOT NULL DEFAULT 0,
+                    is_bot INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (match_id, puuid),
+                    FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_mp_puuid ON match_participants(puuid);
+                CREATE INDEX IF NOT EXISTS idx_mp_match_id ON match_participants(match_id);
+                CREATE INDEX IF NOT EXISTS idx_mp_is_me ON match_participants(is_me);
+                CREATE INDEX IF NOT EXISTS idx_matches_creation ON matches(game_creation DESC);
+                CREATE INDEX IF NOT EXISTS idx_matches_queue ON matches(queue_id);
+                CREATE INDEX IF NOT EXISTS idx_aliases_puuid ON player_aliases(puuid);
+                CREATE INDEX IF NOT EXISTS idx_aliases_riot_id ON player_aliases(riot_id COLLATE NOCASE);
+                """
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def get_journal_mode(self) -> str:
+        with self._lock:
+            row = self._conn.execute("PRAGMA journal_mode;").fetchone()
+            return str(row[0]).lower() if row else ""
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (key, value, now_ms),
+            )
+            self._conn.commit()
+
+    def get_stored_match_ids(self) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT match_id FROM matches").fetchall()
+            return {str(r["match_id"]) for r in rows}
+
+    def save_match(self, match_json: dict[str, Any], my_puuid: str) -> bool:
+        """Persist a Match-v5 payload idempotently. Returns True if newly inserted."""
+        metadata = match_json.get("metadata") or {}
+        info = match_json.get("info") or {}
+        match_id = str(metadata.get("matchId") or "").strip()
+        if not match_id:
+            return False
+
+        participants = info.get("participants") or []
+        if not participants:
+            return False
+
+        my_part = next((p for p in participants if p.get("puuid") == my_puuid), None)
+        if my_part is None:
+            return False
+
+        game_creation = int(info.get("gameCreation") or info.get("gameStartTimestamp") or 0)
+        raw_duration = int(info.get("gameDuration") or 0)
+        # Older Riot Match-v5 records without gameEndTimestamp store duration in ms.
+        if not info.get("gameEndTimestamp") and raw_duration > 100000:
+            game_duration = raw_duration // 1000
+        else:
+            game_duration = raw_duration
+
+        queue_id = int(info.get("queueId") or 0)
+        game_mode = str(info.get("gameMode") or "")
+        my_team_id = int(my_part.get("teamId") or 100)
+        my_win = 1 if my_part.get("win") else 0
+        is_remake = 1 if (game_duration < 300 or bool(my_part.get("gameEndedInEarlySurrender"))) else 0
+        fetched_at = int(time.time() * 1000)
+
+        with self._lock:
+            exists = self._conn.execute(
+                "SELECT 1 FROM matches WHERE match_id = ?",
+                (match_id,),
+            ).fetchone()
+            if exists:
+                return False
+
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO matches (
+                        match_id, game_creation, game_duration, queue_id, game_mode,
+                        my_puuid, my_win, my_team_id, my_champion_id, my_champion_name,
+                        my_kills, my_deaths, my_assists, is_remake, fetched_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        match_id,
+                        game_creation,
+                        game_duration,
+                        queue_id,
+                        game_mode,
+                        my_puuid,
+                        my_win,
+                        my_team_id,
+                        int(my_part.get("championId") or 0),
+                        str(my_part.get("championName") or "Unknown"),
+                        int(my_part.get("kills") or 0),
+                        int(my_part.get("deaths") or 0),
+                        int(my_part.get("assists") or 0),
+                        is_remake,
+                        fetched_at,
+                    ),
+                )
+
+                for idx, p in enumerate(participants):
+                    raw_puuid = str(p.get("puuid") or "").strip()
+                    is_bot = _is_bot_puuid(raw_puuid)
+                    team_id = int(p.get("teamId") or 0)
+                    champ_id = int(p.get("championId") or 0)
+                    champ_name = str(p.get("championName") or "Unknown")
+
+                    if is_bot:
+                        stored_puuid = f"BOT_{match_id}_{team_id}_{champ_id}_{idx}"
+                    else:
+                        stored_puuid = raw_puuid
+
+                    game_name = str(
+                        p.get("riotIdGameName") or p.get("summonerName") or ("Bot" if is_bot else "Unknown")
+                    ).strip()
+                    tag_line = str(p.get("riotIdTagline") or "").strip()
+                    riot_id = _format_riot_id(game_name, tag_line)
+                    cs = int(p.get("totalMinionsKilled") or 0) + int(p.get("neutralMinionsKilled") or 0)
+                    is_me = 1 if (not is_bot and stored_puuid == my_puuid) else 0
+                    same_team = 1 if team_id == my_team_id else 0
+
+                    self._conn.execute(
+                        """
+                        INSERT OR IGNORE INTO match_participants (
+                            match_id, puuid, riot_id, game_name, tag_line,
+                            team_id, champion_id, champion_name, kills, deaths, assists,
+                            win, team_position, cs, is_me, same_team_as_me, is_bot
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            match_id,
+                            stored_puuid,
+                            riot_id,
+                            game_name,
+                            tag_line,
+                            team_id,
+                            champ_id,
+                            champ_name,
+                            int(p.get("kills") or 0),
+                            int(p.get("deaths") or 0),
+                            int(p.get("assists") or 0),
+                            1 if p.get("win") else 0,
+                            str(p.get("teamPosition") or p.get("individualPosition") or ""),
+                            cs,
+                            is_me,
+                            same_team,
+                            1 if is_bot else 0,
+                        ),
+                    )
+
+                    if not is_bot:
+                        # Only overwrite current Riot ID when this match is at least as recent as last_seen_at.
+                        # This guarantees reverse-chronological backfill never reverts a player to an old nick.
+                        self._conn.execute(
+                            """
+                            INSERT INTO players (
+                                puuid, current_game_name, current_tag_line, current_riot_id,
+                                first_seen_at, last_seen_at
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(puuid) DO UPDATE SET
+                                current_game_name = CASE
+                                    WHEN excluded.last_seen_at >= players.last_seen_at THEN excluded.current_game_name
+                                    ELSE players.current_game_name
+                                END,
+                                current_tag_line = CASE
+                                    WHEN excluded.last_seen_at >= players.last_seen_at THEN excluded.current_tag_line
+                                    ELSE players.current_tag_line
+                                END,
+                                current_riot_id = CASE
+                                    WHEN excluded.last_seen_at >= players.last_seen_at THEN excluded.current_riot_id
+                                    ELSE players.current_riot_id
+                                END,
+                                first_seen_at = MIN(players.first_seen_at, excluded.first_seen_at),
+                                last_seen_at = MAX(players.last_seen_at, excluded.last_seen_at)
+                            """,
+                            (stored_puuid, game_name, tag_line, riot_id, game_creation, game_creation),
+                        )
+
+                        self._conn.execute(
+                            """
+                            INSERT INTO player_aliases (
+                                puuid, game_name, tag_line, riot_id,
+                                first_seen_at, last_seen_at, match_count
+                            ) VALUES (?, ?, ?, ?, ?, ?, 1)
+                            ON CONFLICT(puuid, riot_id) DO UPDATE SET
+                                first_seen_at = MIN(player_aliases.first_seen_at, excluded.first_seen_at),
+                                last_seen_at = MAX(player_aliases.last_seen_at, excluded.last_seen_at),
+                                match_count = player_aliases.match_count + 1
+                            """,
+                            (stored_puuid, game_name, tag_line, riot_id, game_creation, game_creation),
+                        )
+
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def observe_live_player_alias(self, puuid: str, riot_id: str, now_ms: int | None = None) -> None:
+        """Update a known player's latest Riot ID when observed in Spectator-v5."""
+        if _is_bot_puuid(puuid) or not riot_id or not riot_id.strip():
+            return
+        ts = now_ms if now_ms is not None else int(time.time() * 1000)
+        game_name, tag_line = _split_riot_id(riot_id)
+        formatted = _format_riot_id(game_name, tag_line)
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT current_riot_id, last_seen_at FROM players WHERE puuid = ?",
+                (puuid,),
+            ).fetchone()
+            if not row:
+                return
+            if ts >= int(row["last_seen_at"]) and row["current_riot_id"] != formatted:
+                self._conn.execute(
+                    """
+                    UPDATE players
+                    SET current_game_name = ?, current_tag_line = ?, current_riot_id = ?, last_seen_at = ?
+                    WHERE puuid = ?
+                    """,
+                    (game_name, tag_line, formatted, ts, puuid),
+                )
+            self._conn.execute(
+                """
+                INSERT INTO player_aliases (
+                    puuid, game_name, tag_line, riot_id,
+                    first_seen_at, last_seen_at, match_count
+                ) VALUES (?, ?, ?, ?, ?, ?, 0)
+                ON CONFLICT(puuid, riot_id) DO UPDATE SET
+                    last_seen_at = MAX(player_aliases.last_seen_at, excluded.last_seen_at)
+                """,
+                (puuid, game_name, tag_line, formatted, ts, ts),
+            )
+            self._conn.commit()
+
+    def _previous_names_map(self, puuids: list[str] | None = None) -> dict[str, list[str]]:
+        with self._lock:
+            if puuids is not None:
+                if not puuids:
+                    return {}
+                placeholders = ",".join("?" for _ in puuids)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT pa.puuid, pa.riot_id, p.current_riot_id, pa.last_seen_at
+                    FROM player_aliases pa
+                    JOIN players p ON p.puuid = pa.puuid
+                    WHERE pa.puuid IN ({placeholders})
+                    ORDER BY pa.last_seen_at DESC
+                    """,
+                    puuids,
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT pa.puuid, pa.riot_id, p.current_riot_id, pa.last_seen_at
+                    FROM player_aliases pa
+                    JOIN players p ON p.puuid = pa.puuid
+                    ORDER BY pa.last_seen_at DESC
+                    """
+                ).fetchall()
+
+        result: dict[str, list[str]] = {}
+        seen: dict[str, set[str]] = {}
+        for r in rows:
+            puuid = str(r["puuid"])
+            alias = str(r["riot_id"])
+            current = str(r["current_riot_id"])
+            cur_norm = normalize_text(current)
+            alias_norm = normalize_text(alias)
+            if not alias_norm or alias_norm == cur_norm:
+                continue
+            bucket = seen.setdefault(puuid, set())
+            if alias_norm not in bucket:
+                bucket.add(alias_norm)
+                result.setdefault(puuid, []).append(alias)
+        return result
+
+    def get_overview_stats(self, my_puuid: str) -> dict[str, Any]:
+        with self._lock:
+            match_row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_matches,
+                    SUM(CASE WHEN my_win = 1 AND is_remake = 0 THEN 1 ELSE 0 END) AS wins,
+                    SUM(CASE WHEN my_win = 0 AND is_remake = 0 THEN 1 ELSE 0 END) AS losses,
+                    SUM(CASE WHEN is_remake = 1 THEN 1 ELSE 0 END) AS remakes,
+                    MIN(game_creation) AS oldest_match_at,
+                    MAX(game_creation) AS newest_match_at
+                FROM matches
+                WHERE my_puuid = ?
+                """,
+                (my_puuid,),
+            ).fetchone()
+
+            unique_row = self._conn.execute(
+                """
+                SELECT COUNT(DISTINCT mp.puuid) AS unique_players
+                FROM match_participants mp
+                JOIN matches m ON m.match_id = mp.match_id
+                WHERE m.my_puuid = ? AND mp.is_me = 0 AND mp.is_bot = 0
+                """,
+                (my_puuid,),
+            ).fetchone()
+
+            repeat_rows = self._conn.execute(
+                """
+                SELECT mp.puuid, p.current_riot_id, COUNT(*) AS cnt
+                FROM match_participants mp
+                JOIN matches m ON m.match_id = mp.match_id
+                JOIN players p ON p.puuid = mp.puuid
+                WHERE m.my_puuid = ? AND mp.is_me = 0 AND mp.is_bot = 0
+                GROUP BY mp.puuid
+                HAVING COUNT(*) >= 2
+                ORDER BY cnt DESC, MAX(m.game_creation) DESC
+                """,
+                (my_puuid,),
+            ).fetchall()
+
+            total_matches = int(match_row["total_matches"] or 0)
+            wins = int(match_row["wins"] or 0)
+            losses = int(match_row["losses"] or 0)
+            remakes = int(match_row["remakes"] or 0)
+
+        prev_map = self._previous_names_map([str(r["puuid"]) for r in repeat_rows])
+        nick_changed_repeat = sum(1 for r in repeat_rows if prev_map.get(str(r["puuid"])))
+
+        all_prev_map = self._previous_names_map()
+        nick_changed_total = sum(1 for puuid, names in all_prev_map.items() if puuid != my_puuid and names)
+
+        most_enc = None
+        if repeat_rows:
+            top = repeat_rows[0]
+            most_enc = {
+                "puuid": str(top["puuid"]),
+                "riot_id": str(top["current_riot_id"]),
+                "count": int(top["cnt"]),
+            }
+
+        return {
+            "total_matches": total_matches,
+            "wins": wins,
+            "losses": losses,
+            "remakes": remakes,
+            "win_rate": round((wins / (wins + losses)) * 100, 1) if (wins + losses) else 0.0,
+            "oldest_match_at": int(match_row["oldest_match_at"]) if match_row["oldest_match_at"] else None,
+            "newest_match_at": int(match_row["newest_match_at"]) if match_row["newest_match_at"] else None,
+            "unique_players": int(unique_row["unique_players"] or 0),
+            "repeat_players": len(repeat_rows),
+            "nick_changed_players": nick_changed_total,
+            "nick_changed_repeat_players": nick_changed_repeat,
+            "most_encountered": most_enc,
+        }
+
+    def get_player_history_for_puuids(
+        self,
+        puuids: list[str],
+        my_puuid: str,
+        exclude_match_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Bulk indexed lookup of all prior encounters for a set of lobby PUUIDs."""
+        clean_puuids = [p for p in dict.fromkeys(puuids) if not _is_bot_puuid(p) and p != my_puuid]
+        if not clean_puuids:
+            return {}
+
+        placeholders = ",".join("?" for _ in clean_puuids)
+        params: list[Any] = [my_puuid, *clean_puuids]
+        exclude_clause = ""
+        if exclude_match_id:
+            exclude_clause = "AND m.match_id != ?"
+            params.append(exclude_match_id)
+
+        with self._lock:
+            player_rows = self._conn.execute(
+                f"""
+                SELECT puuid, current_game_name, current_tag_line, current_riot_id,
+                       first_seen_at, last_seen_at
+                FROM players
+                WHERE puuid IN ({placeholders})
+                """,
+                clean_puuids,
+            ).fetchall()
+
+            match_rows = self._conn.execute(
+                f"""
+                SELECT
+                    mp.puuid,
+                    mp.match_id,
+                    m.game_creation,
+                    m.game_duration,
+                    m.queue_id,
+                    m.my_win,
+                    m.is_remake,
+                    m.my_champion_id,
+                    m.my_champion_name,
+                    m.my_kills,
+                    m.my_deaths,
+                    m.my_assists,
+                    mp.same_team_as_me,
+                    mp.team_id,
+                    mp.champion_id AS their_champion_id,
+                    mp.champion_name AS their_champion_name,
+                    mp.kills AS their_kills,
+                    mp.deaths AS their_deaths,
+                    mp.assists AS their_assists,
+                    mp.riot_id AS their_riot_id,
+                    mp.team_position AS their_position
+                FROM match_participants mp
+                JOIN matches m ON m.match_id = mp.match_id
+                WHERE m.my_puuid = ?
+                  AND mp.puuid IN ({placeholders})
+                  AND mp.is_bot = 0
+                  {exclude_clause}
+                ORDER BY m.game_creation DESC
+                """,
+                params,
+            ).fetchall()
+
+        players_by_puuid = {str(r["puuid"]): dict(r) for r in player_rows}
+        prev_names = self._previous_names_map(clean_puuids)
+
+        grouped: dict[str, list[sqlite3.Row]] = {}
+        for r in match_rows:
+            grouped.setdefault(str(r["puuid"]), []).append(r)
+
+        result: dict[str, dict[str, Any]] = {}
+        for puuid in clean_puuids:
+            rows = grouped.get(puuid)
+            if not rows:
+                continue
+
+            my_wins = 0
+            my_losses = 0
+            remakes = 0
+            same_team_count = 0
+            same_team_wins = 0
+            same_team_losses = 0
+            enemy_team_count = 0
+            enemy_team_wins = 0
+            enemy_team_losses = 0
+            history_items: list[dict[str, Any]] = []
+
+            for r in rows:
+                is_remake = bool(r["is_remake"])
+                win = bool(r["my_win"])
+                same_team = bool(r["same_team_as_me"])
+
+                if is_remake:
+                    remakes += 1
+                elif win:
+                    my_wins += 1
+                else:
+                    my_losses += 1
+
+                if same_team:
+                    same_team_count += 1
+                    if not is_remake:
+                        if win:
+                            same_team_wins += 1
+                        else:
+                            same_team_losses += 1
+                else:
+                    enemy_team_count += 1
+                    if not is_remake:
+                        if win:
+                            enemy_team_wins += 1
+                        else:
+                            enemy_team_losses += 1
+
+                history_items.append(
+                    {
+                        "match_id": str(r["match_id"]),
+                        "game_creation": int(r["game_creation"]),
+                        "game_duration": int(r["game_duration"]),
+                        "queue_id": int(r["queue_id"]),
+                        "queue_label": get_queue_label(int(r["queue_id"])),
+                        "same_team": same_team,
+                        "their_champion_id": int(r["their_champion_id"]),
+                        "their_champion_name": str(r["their_champion_name"]),
+                        "their_kills": int(r["their_kills"]),
+                        "their_deaths": int(r["their_deaths"]),
+                        "their_assists": int(r["their_assists"]),
+                        "their_riot_id": str(r["their_riot_id"]),
+                        "their_position": str(r["their_position"] or ""),
+                        "my_champion_id": int(r["my_champion_id"]),
+                        "my_champion_name": str(r["my_champion_name"]),
+                        "my_kills": int(r["my_kills"]),
+                        "my_deaths": int(r["my_deaths"]),
+                        "my_assists": int(r["my_assists"]),
+                        "my_win": win,
+                        "is_remake": is_remake,
+                    }
+                )
+
+            pinfo = players_by_puuid.get(puuid, {})
+            cur_riot_id = str(pinfo.get("current_riot_id") or history_items[0]["their_riot_id"])
+            result[puuid] = {
+                "puuid": puuid,
+                "current_riot_id": cur_riot_id,
+                "previous_names": prev_names.get(puuid, []),
+                "encounter_count": len(history_items),
+                "next_encounter_number": len(history_items) + 1,
+                "my_wins": my_wins,
+                "my_losses": my_losses,
+                "remakes": remakes,
+                "win_rate": round((my_wins / (my_wins + my_losses)) * 100, 1) if (my_wins + my_losses) else 0.0,
+                "same_team_count": same_team_count,
+                "same_team_wins": same_team_wins,
+                "same_team_losses": same_team_losses,
+                "enemy_team_count": enemy_team_count,
+                "enemy_team_wins": enemy_team_wins,
+                "enemy_team_losses": enemy_team_losses,
+                "matches": history_items,
+            }
+
+        return result
+
+    def get_all_time_encounters(
+        self,
+        my_puuid: str,
+        search: str = "",
+        relation: str = "all",
+        min_games: int = 2,
+        nick_changed_only: bool = False,
+        queue_filter: str = "all",
+        sort: str = "games_desc",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Query all repeatedly encountered players with Unicode-safe alias search and filters."""
+        where_parts = ["m.my_puuid = ?", "mp.is_me = 0", "mp.is_bot = 0"]
+        params: list[Any] = [my_puuid]
+
+        q_group = (queue_filter or "all").strip().lower()
+        if q_group == "ranked":
+            ids = sorted(QUEUE_GROUPS["ranked"])
+            where_parts.append(f"m.queue_id IN ({','.join('?' for _ in ids)})")
+            params.extend(ids)
+        elif q_group == "normal":
+            ids = sorted(QUEUE_GROUPS["normal"])
+            where_parts.append(f"m.queue_id IN ({','.join('?' for _ in ids)})")
+            params.extend(ids)
+        elif q_group == "aram":
+            ids = sorted(QUEUE_GROUPS["aram"])
+            where_parts.append(f"m.queue_id IN ({','.join('?' for _ in ids)})")
+            params.extend(ids)
+        elif q_group == "other":
+            known = sorted(set().union(*QUEUE_GROUPS.values()))
+            where_parts.append(f"m.queue_id NOT IN ({','.join('?' for _ in known)})")
+            params.extend(known)
+
+        norm_search = normalize_text(search)
+        if norm_search:
+            like_val = f"%{norm_search}%"
+            where_parts.append(
+                """
+                (
+                    u_norm(p.current_riot_id) LIKE ?
+                    OR EXISTS (
+                        SELECT 1 FROM player_aliases pa2
+                        WHERE pa2.puuid = mp.puuid AND u_norm(pa2.riot_id) LIKE ?
+                    )
+                )
+                """
+            )
+            params.extend([like_val, like_val])
+
+        where_sql = " AND ".join(where_parts)
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT
+                    mp.puuid,
+                    p.current_riot_id,
+                    COUNT(*) AS total_games,
+                    SUM(CASE WHEN m.my_win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS my_wins,
+                    SUM(CASE WHEN m.my_win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS my_losses,
+                    SUM(CASE WHEN m.is_remake = 1 THEN 1 ELSE 0 END) AS remakes,
+                    SUM(CASE WHEN mp.same_team_as_me = 1 THEN 1 ELSE 0 END) AS same_team_games,
+                    SUM(CASE WHEN mp.same_team_as_me = 1 AND m.my_win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS same_team_wins,
+                    SUM(CASE WHEN mp.same_team_as_me = 1 AND m.my_win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS same_team_losses,
+                    SUM(CASE WHEN mp.same_team_as_me = 0 THEN 1 ELSE 0 END) AS enemy_team_games,
+                    SUM(CASE WHEN mp.same_team_as_me = 0 AND m.my_win = 1 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_wins,
+                    SUM(CASE WHEN mp.same_team_as_me = 0 AND m.my_win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_losses,
+                    MAX(m.game_creation) AS last_met_at,
+                    MIN(m.game_creation) AS first_met_at,
+                    GROUP_CONCAT(mp.champion_name, ',') AS champ_list
+                FROM match_participants mp
+                JOIN matches m ON m.match_id = mp.match_id
+                JOIN players p ON p.puuid = mp.puuid
+                WHERE {where_sql}
+                GROUP BY mp.puuid
+                HAVING COUNT(*) >= ?
+                """,
+                [*params, max(1, int(min_games))],
+            ).fetchall()
+
+        puuids = [str(r["puuid"]) for r in rows]
+        prev_map = self._previous_names_map(puuids)
+
+        rel = (relation or "all").strip().lower()
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            puuid = str(r["puuid"])
+            prev_names = prev_map.get(puuid, [])
+            same_games = int(r["same_team_games"] or 0)
+            enemy_games = int(r["enemy_team_games"] or 0)
+
+            if rel == "teammate" and same_games == 0:
+                continue
+            if rel == "enemy" and enemy_games == 0:
+                continue
+            if rel == "only_teammate" and not (same_games > 0 and enemy_games == 0):
+                continue
+            if rel == "only_enemy" and not (enemy_games > 0 and same_games == 0):
+                continue
+            if nick_changed_only and not prev_names:
+                continue
+
+            wins = int(r["my_wins"] or 0)
+            losses = int(r["my_losses"] or 0)
+            win_rate = round((wins / (wins + losses)) * 100, 1) if (wins + losses) else 0.0
+
+            raw_champs = (r["champ_list"] or "").split(",") if r["champ_list"] else []
+            top_champs = [name for name, _ in Counter(c for c in raw_champs if c).most_common(3)]
+
+            items.append(
+                {
+                    "puuid": puuid,
+                    "current_riot_id": str(r["current_riot_id"]),
+                    "previous_names": prev_names,
+                    "total_games": int(r["total_games"]),
+                    "my_wins": wins,
+                    "my_losses": losses,
+                    "remakes": int(r["remakes"] or 0),
+                    "win_rate": win_rate,
+                    "same_team_games": same_games,
+                    "same_team_wins": int(r["same_team_wins"] or 0),
+                    "same_team_losses": int(r["same_team_losses"] or 0),
+                    "enemy_team_games": enemy_games,
+                    "enemy_team_wins": int(r["enemy_team_wins"] or 0),
+                    "enemy_team_losses": int(r["enemy_team_losses"] or 0),
+                    "first_met_at": int(r["first_met_at"]),
+                    "last_met_at": int(r["last_met_at"]),
+                    "top_champions": top_champs,
+                }
+            )
+
+        sort_key = (sort or "games_desc").strip().lower()
+        if sort_key == "recent_desc":
+            items.sort(key=lambda x: (x["last_met_at"], x["total_games"]), reverse=True)
+        elif sort_key == "winrate_desc":
+            items.sort(key=lambda x: (x["win_rate"], x["total_games"]), reverse=True)
+        elif sort_key == "winrate_asc":
+            items.sort(key=lambda x: (x["win_rate"], -x["total_games"]))
+        elif sort_key == "name_asc":
+            items.sort(key=lambda x: normalize_text(x["current_riot_id"]))
+        else:
+            items.sort(key=lambda x: (x["total_games"], x["last_met_at"]), reverse=True)
+
+        total_filtered = len(items)
+        safe_offset = max(0, int(offset))
+        safe_limit = max(1, min(500, int(limit)))
+        sliced = items[safe_offset : safe_offset + safe_limit]
+
+        return {
+            "total": total_filtered,
+            "limit": safe_limit,
+            "offset": safe_offset,
+            "items": sliced,
+        }
+
+    def get_player_detail(self, puuid: str, my_puuid: str) -> dict[str, Any] | None:
+        with self._lock:
+            p = self._conn.execute(
+                """
+                SELECT puuid, current_game_name, current_tag_line, current_riot_id,
+                       first_seen_at, last_seen_at
+                FROM players
+                WHERE puuid = ?
+                """,
+                (puuid,),
+            ).fetchone()
+            if not p:
+                return None
+
+            aliases = self._conn.execute(
+                """
+                SELECT riot_id, game_name, tag_line, first_seen_at, last_seen_at, match_count
+                FROM player_aliases
+                WHERE puuid = ?
+                ORDER BY last_seen_at DESC
+                """,
+                (puuid,),
+            ).fetchall()
+
+        hist_map = self.get_player_history_for_puuids([puuid], my_puuid=my_puuid)
+        hist = hist_map.get(puuid)
+        if not hist:
+            return None
+
+        return {
+            **hist,
+            "first_seen_at": int(p["first_seen_at"]),
+            "last_seen_at": int(p["last_seen_at"]),
+            "aliases": [dict(a) for a in aliases],
+        }
+
+    def get_recent_matches(self, my_puuid: str, limit: int = 10) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(50, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT match_id, game_creation, game_duration, queue_id, game_mode,
+                       my_win, my_team_id, my_champion_id, my_champion_name,
+                       my_kills, my_deaths, my_assists, is_remake
+                FROM matches
+                WHERE my_puuid = ?
+                ORDER BY game_creation DESC
+                LIMIT ?
+                """,
+                (my_puuid, safe_limit),
+            ).fetchall()
+            return [
+                {
+                    "match_id": str(r["match_id"]),
+                    "game_creation": int(r["game_creation"]),
+                    "game_duration": int(r["game_duration"]),
+                    "queue_id": int(r["queue_id"]),
+                    "queue_label": get_queue_label(int(r["queue_id"])),
+                    "my_win": bool(r["my_win"]),
+                    "my_team_id": int(r["my_team_id"]),
+                    "my_champion_id": int(r["my_champion_id"]),
+                    "my_champion_name": str(r["my_champion_name"]),
+                    "my_kills": int(r["my_kills"]),
+                    "my_deaths": int(r["my_deaths"]),
+                    "my_assists": int(r["my_assists"]),
+                    "is_remake": bool(r["is_remake"]),
+                }
+                for r in rows
+            ]
+
+    def get_match_with_participants(self, match_id: str | None, my_puuid: str) -> dict[str, Any] | None:
+        with self._lock:
+            if match_id:
+                match_row = self._conn.execute(
+                    "SELECT * FROM matches WHERE match_id = ? AND my_puuid = ?",
+                    (match_id, my_puuid),
+                ).fetchone()
+            else:
+                match_row = self._conn.execute(
+                    "SELECT * FROM matches WHERE my_puuid = ? ORDER BY game_creation DESC LIMIT 1",
+                    (my_puuid,),
+                ).fetchone()
+            if not match_row:
+                return None
+
+            participants = self._conn.execute(
+                """
+                SELECT * FROM match_participants
+                WHERE match_id = ?
+                ORDER BY team_id ASC, is_me DESC, kills DESC
+                """,
+                (match_row["match_id"],),
+            ).fetchall()
+
+        return {
+            "match": dict(match_row),
+            "participants": [dict(p) for p in participants],
+        }
+
+    def get_oldest_match_creation(self, my_puuid: str) -> int | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(game_creation) AS oldest FROM matches WHERE my_puuid = ?",
+                (my_puuid,),
+            ).fetchone()
+            return int(row["oldest"]) if row and row["oldest"] else None
