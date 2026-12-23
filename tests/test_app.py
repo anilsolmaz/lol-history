@@ -703,3 +703,220 @@ def test_live_game_cooldown_per_account(tmp_path: Path) -> None:
         assert len(live_calls) == 3
 
 
+def _make_rich_participant(
+    puuid: str,
+    game_name: str,
+    tag_line: str,
+    team_id: int,
+    win: bool,
+    *,
+    champ_id: int = 103,
+    champ_name: str = "Ahri",
+    pos: str = "MIDDLE",
+    kills: int = 5,
+    deaths: int = 4,
+    assists: int = 7,
+    cs: int = 180,
+    dmg: int = 18000,
+    dmg_taken: int = 14000,
+    gold: int = 12000,
+    vision: int = 24,
+    level: int = 15,
+    items: list[int] | None = None,
+) -> dict[str, Any]:
+    item_list = (items or [1055, 3006, 3031, 0, 0, 0, 3340]) + [0] * 7
+    return {
+        "puuid": puuid,
+        "riotIdGameName": game_name,
+        "riotIdTagline": tag_line,
+        "teamId": team_id,
+        "championId": champ_id,
+        "championName": champ_name,
+        "kills": kills,
+        "deaths": deaths,
+        "assists": assists,
+        "win": win,
+        "teamPosition": pos,
+        "totalMinionsKilled": cs,
+        "neutralMinionsKilled": 0,
+        "totalDamageDealtToChampions": dmg,
+        "totalDamageTaken": dmg_taken,
+        "goldEarned": gold,
+        "visionScore": vision,
+        "champLevel": level,
+        "item0": item_list[0],
+        "item1": item_list[1],
+        "item2": item_list[2],
+        "item3": item_list[3],
+        "item4": item_list[4],
+        "item5": item_list[5],
+        "item6": item_list[6],
+        "doubleKills": 1 if kills >= 8 else 0,
+        "tripleKills": 0,
+        "quadraKills": 0,
+        "pentaKills": 0,
+    }
+
+
+def test_scoring_mvp_ace_and_feed_detection() -> None:
+    from app.scoring import compute_match_scores
+
+    participants = [
+        _make_rich_participant("blue-top", "BlueTop", "NA1", 100, True, pos="TOP", kills=4, deaths=3, assists=6, cs=200, dmg=19000, gold=12500, vision=22),
+        _make_rich_participant("blue-jg", "BlueJg", "NA1", 100, True, pos="JUNGLE", kills=5, deaths=4, assists=9, cs=170, dmg=16000, gold=12000, vision=28),
+        _make_rich_participant("blue-carry", "BlueCarry", "NA1", 100, True, pos="MIDDLE", kills=14, deaths=2, assists=10, cs=240, dmg=38000, gold=16500, vision=26),
+        _make_rich_participant("blue-adc", "BlueAdc", "NA1", 100, True, pos="BOTTOM", kills=6, deaths=4, assists=7, cs=215, dmg=23000, gold=13200, vision=18),
+        _make_rich_participant("blue-sup", "BlueSup", "NA1", 100, True, pos="UTILITY", kills=1, deaths=3, assists=18, cs=32, dmg=9000, gold=8800, vision=65),
+        _make_rich_participant("red-top", "RedTop", "NA1", 200, False, pos="TOP", kills=2, deaths=6, assists=3, cs=165, dmg=15000, gold=10100, vision=18),
+        _make_rich_participant("red-jg", "RedJg", "NA1", 200, False, pos="JUNGLE", kills=3, deaths=5, assists=4, cs=155, dmg=14000, gold=10500, vision=24),
+        _make_rich_participant("red-ace", "RedAce", "NA1", 200, False, pos="MIDDLE", kills=11, deaths=3, assists=8, cs=230, dmg=34000, gold=14800, vision=24),
+        _make_rich_participant("red-feed", "RedFeed", "NA1", 200, False, pos="BOTTOM", kills=0, deaths=11, assists=2, cs=90, dmg=5000, gold=7200, vision=8),
+        _make_rich_participant("red-sup", "RedSup", "NA1", 200, False, pos="UTILITY", kills=0, deaths=5, assists=10, cs=25, dmg=6500, gold=7000, vision=48),
+    ]
+    scores = compute_match_scores(participants, game_duration=1800, is_remake=False, stats_enriched=True)
+    assert len(scores) == 10
+    assert scores["blue-carry"]["perf_tag"] == "mvp"
+    assert scores["red-ace"]["perf_tag"] == "ace"
+    assert scores["red-feed"]["perf_tag"] == "feed"
+    assert sorted(v["perf_rank"] for v in scores.values()) == list(range(1, 11))
+    assert all(1.0 <= v["perf_score"] <= 10.0 for v in scores.values())
+
+
+def test_rich_stats_migration_and_on_demand_match_enrichment(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("RIOT_API_KEY=RGAPI-valid-test-key-1234\n", encoding="utf-8")
+    settings = Settings(
+        riot_api_key="RGAPI-valid-test-key-1234",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "enrich.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=env_file,
+    )
+
+    match_id = "NA1_9001"
+    full_match = {
+        "metadata": {"matchId": match_id},
+        "info": {
+            "gameCreation": 4000_000,
+            "gameDuration": 1800,
+            "gameEndTimestamp": 5800_000,
+            "queueId": 420,
+            "gameMode": "CLASSIC",
+            "participants": [
+                _make_rich_participant(MY_PUUID, "JitanX", "SFO", 100, True, champ_id=157, champ_name="Yasuo", pos="MIDDLE", kills=9, deaths=3, assists=7, cs=220, dmg=29500, gold=14200, vision=25, level=16, items=[3006, 3031, 6673, 0, 0, 0, 3340]),
+                _make_rich_participant("puuid-target", "TargetGuy", "NA1", 200, False, champ_id=103, champ_name="Ahri", pos="MIDDLE", kills=1, deaths=9, assists=2, cs=120, dmg=9200, gold=8600, vision=11, level=12, items=[1056, 3020, 0, 0, 0, 0, 3340]),
+            ],
+        },
+    }
+
+    fetch_count = {"n": 0}
+
+    class EnrichRiotClient(FakeRiotClient):
+        async def get_match(self, mid, region, *, priority=False):
+            fetch_count["n"] += 1
+            assert mid == match_id
+            return full_match
+
+    app = create_app(
+        settings_override=settings,
+        riot_override=EnrichRiotClient(),
+        ddragon_override=FakeDDragon(),
+        auto_start_sync=False,
+    )
+    db: Database = app.state.db
+    db.save_match(full_match, MY_PUUID)
+
+    # Simulate legacy unenriched row
+    with db._lock:
+        db._conn.execute("UPDATE matches SET stats_enriched = 0 WHERE match_id = ?", (match_id,))
+        db._conn.execute(
+            """
+            UPDATE match_participants
+            SET total_damage_dealt_to_champions = 0, gold_earned = 0,
+                vision_score = 0, champ_level = 0, items_json = '[]'
+            WHERE match_id = ?
+            """,
+            (match_id,),
+        )
+        db._conn.commit()
+
+    with TestClient(app) as client:
+        r1 = client.get(f"/api/matches/{match_id}?account_puuid={MY_PUUID}&focus_puuid=puuid-target")
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["stats_enriched"] is True
+        assert fetch_count["n"] == 1
+
+        all_players = body["blue_team"]["players"] + body["red_team"]["players"]
+        me = next(p for p in all_players if p["puuid"] == MY_PUUID)
+        tgt = next(p for p in all_players if p["puuid"] == "puuid-target")
+        assert me["is_me"] is True
+        assert tgt["is_focused"] is True
+        assert me["total_damage_dealt_to_champions"] == 29500
+        assert me["gold_earned"] == 14200
+        assert me["vision_score"] == 25
+        assert me["champ_level"] == 16
+        assert len(me["item_icons"]) == 7
+        assert me["item_icons"][0]["id"] == 3006 and me["item_icons"][0]["icon_url"].endswith("/3006.png")
+        assert 1.0 <= me["perf_score"] <= 10.0
+        assert 1.0 <= tgt["perf_score"] <= 10.0
+
+        # Second call must read strictly from SQLite without hitting Riot API again
+        r2 = client.get(f"/api/matches/{match_id}?account_puuid={MY_PUUID}")
+        assert r2.status_code == 200
+        assert r2.json()["stats_enriched"] is True
+        assert fetch_count["n"] == 1
+
+
+def test_encounters_include_player_scores_and_sorting(tmp_path: Path) -> None:
+    db = Database(tmp_path / "scores_sort.db")
+    try:
+        for idx, ts in enumerate((1000_000, 2000_000), start=1):
+            match_json = {
+                "metadata": {"matchId": f"NA1_S{idx}"},
+                "info": {
+                    "gameCreation": ts,
+                    "gameDuration": 1800,
+                    "gameEndTimestamp": ts + 1800_000,
+                    "queueId": 420,
+                    "gameMode": "CLASSIC",
+                    "participants": [
+                        _make_rich_participant(MY_PUUID, "JitanX", "SFO", 100, True, champ_id=157, champ_name="Yasuo", pos="TOP", kills=5, deaths=3, assists=5, cs=180, dmg=18000, gold=12000, vision=20),
+                        _make_rich_participant("puuid-carry", "CarryGod", "NA1", 100, True, champ_id=103, champ_name="Ahri", pos="MIDDLE", kills=13, deaths=1, assists=9, cs=245, dmg=36000, gold=16000, vision=28),
+                        _make_rich_participant("puuid-red-ace", "RedAce", "NA1", 200, False, champ_id=103, champ_name="Ahri", pos="MIDDLE", kills=8, deaths=3, assists=4, cs=215, dmg=29000, gold=13500, vision=22),
+                        _make_rich_participant("puuid-feeder", "FeederGuy", "NA1", 200, False, champ_id=59, champ_name="JarvanIV", pos="JUNGLE", kills=0, deaths=10, assists=1, cs=95, dmg=6000, gold=7400, vision=10),
+                    ],
+                },
+            }
+            db.save_match(match_json, MY_PUUID)
+
+        desc = db.get_all_time_encounters(MY_PUUID, sort="player_score_desc", min_games=2)
+        assert desc["total"] == 3
+        carry, feeder = desc["items"][0], desc["items"][-1]
+        assert carry["puuid"] == "puuid-carry"
+        assert carry["avg_kills"] == 13.0 and carry["avg_deaths"] == 1.0 and carry["avg_assists"] == 9.0
+        assert carry["kda_ratio"] == 22.0
+        assert carry["avg_perf_score"] > feeder["avg_perf_score"]
+        assert carry["mvp_ace_count"] >= 1
+        assert carry["feed_count"] == 0
+
+        asc = db.get_all_time_encounters(MY_PUUID, sort="player_score_asc", min_games=2)
+        assert asc["items"][0]["puuid"] == "puuid-feeder"
+        assert asc["items"][0]["feed_count"] >= 1
+
+        detail = db.get_player_detail("puuid-feeder", MY_PUUID)
+        assert detail is not None
+        assert detail["avg_perf_score"] == feeder["avg_perf_score"]
+        assert detail["avg_cs_per_min"] > 0
+        assert detail["feed_count"] >= 1
+        assert detail["matches"][0]["their_perf_tag"] == "feed"
+        assert 1.0 <= detail["matches"][0]["their_perf_score"] <= 10.0
+    finally:
+        db.close()

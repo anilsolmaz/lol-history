@@ -106,3 +106,9 @@ class DDragonCache:
         if champion_name:
             return self.by_name(champion_name, champion_id=champion_id)["icon_url"]
         return ""
+
+    def item_icon_url(self, item_id: int | None) -> str:
+        """Return Data Dragon item icon URL for a non-zero item ID."""
+        if not item_id or int(item_id) <= 0:
+            return ""
+        return f"https://ddragon.leagueoflegends.com/cdn/{self.version}/img/item/{int(item_id)}.png"

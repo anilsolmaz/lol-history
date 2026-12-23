@@ -104,6 +104,12 @@
     confirmRemoveAccountBtn: document.getElementById('confirmRemoveAccountBtn'),
     removeAccountCopy: document.getElementById('removeAccountCopy'),
     removeAccountFeedback: document.getElementById('removeAccountFeedback'),
+    // Match Scoreboard modal
+    matchDetailModal: document.getElementById('matchDetailModal'),
+    closeMatchDetailModal: document.getElementById('closeMatchDetailModal'),
+    matchDetailTitle: document.getElementById('matchDetailTitle'),
+    matchDetailMeta: document.getElementById('matchDetailMeta'),
+    matchDetailBody: document.getElementById('matchDetailBody'),
     toastRegion: document.getElementById('toastRegion'),
   };
 
@@ -116,6 +122,26 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function formatNum(val) {
+    return Number(val || 0).toLocaleString('tr-TR');
+  }
+
+  function perfScoreClass(score) {
+    const n = Number(score || 0);
+    if (n >= 7.0) return 'high';
+    if (n >= 4.5) return 'mid';
+    return 'low';
+  }
+
+  function renderPerfTagBadge(tag, label) {
+    const t = String(tag || '').toLowerCase();
+    if (!t || t === 'normal') return '';
+    const text = label || (t === 'mvp' ? 'MVP · Taşıdı' : t === 'ace' ? 'ACE' : t === 'feed' ? 'Feed' : t === 'carry' ? 'İyi Oyun' : '');
+    if (!text) return '';
+    const cls = t === 'mvp' ? 'badge-mvp' : t === 'ace' ? 'badge-ace' : t === 'feed' ? 'badge-feed' : 'badge-carry';
+    return `<span class="badge ${cls}">${esc(text)}</span>`;
   }
 
   function formatDate(ms) {
@@ -350,7 +376,7 @@
         <span>Aktif hesap verileri yükleniyor…</span>
       </div>
     `;
-    els.encountersBody.innerHTML = `<tr><td colspan="7" class="table-empty">Veriler yükleniyor…</td></tr>`;
+    els.encountersBody.innerHTML = `<tr><td colspan="8" class="table-empty">Veriler yükleniyor…</td></tr>`;
 
     await loadOverview(seq).catch(() => {});
     if (seq !== state.switchSeq) return;
@@ -491,7 +517,7 @@
 
   /* -------------------- Live Game Lobby Scanner -------------------- */
 
-  function renderMatchHistoryTable(matches) {
+  function renderMatchHistoryTable(matches, focusPuuid = '') {
     if (!matches || !matches.length) {
       return '<div class="old-nicks">Önceki maç kaydı bulunamadı.</div>';
     }
@@ -506,8 +532,13 @@
           : '<span class="badge badge-loss">Mağlubiyet</span>');
       const kda = `${m.their_kills}/${m.their_deaths}/${m.their_assists}`;
       const myKda = `${m.my_kills}/${m.my_deaths}/${m.my_assists}`;
+      const pScore = Number(m.their_perf_score ?? 0);
+      const perfPill = pScore > 0
+        ? `<span class="perf-pill ${perfScoreClass(pScore)}">${pScore.toFixed(1)}</span>`
+        : '';
+      const tagBadge = renderPerfTagBadge(m.their_perf_tag, m.their_perf_label);
       return `
-        <tr>
+        <tr class="history-row-clickable" data-match-id="${esc(m.match_id)}" data-focus-puuid="${esc(focusPuuid)}" title="10 oyuncu skor tablosunu aç">
           <td class="mono">${esc(formatDateTime(m.game_creation))}</td>
           <td class="mono">${esc(formatDuration(m.game_duration))}</td>
           <td>${esc(m.queue_label)}</td>
@@ -520,12 +551,21 @@
           </td>
           <td class="mono">${esc(kda)}</td>
           <td>
+            <span class="history-perf-cell">
+              ${perfPill}
+              ${tagBadge}
+            </span>
+          </td>
+          <td>
             <span class="champ-cell">
               ${m.my_champion_icon ? `<img class="champ-icon-sm" src="${esc(m.my_champion_icon)}" alt="${esc(m.my_champion_display)}" loading="lazy" />` : ''}
               <span class="mono" style="color:var(--text-muted)">${esc(myKda)}</span>
             </span>
           </td>
-          <td>${resultBadge}</td>
+          <td>
+            ${resultBadge}
+            <span class="row-detail-hint">Detay →</span>
+          </td>
         </tr>
       `;
     }).join('');
@@ -541,6 +581,7 @@
               <th>İlişki</th>
               <th>Şampiyonu</th>
               <th>KDA</th>
+              <th>Performans</th>
               <th>Benim Maçım</th>
               <th>Sonuç</th>
             </tr>
@@ -587,6 +628,13 @@
               ? `<span class="old-nicks">(eski nick: ${esc(enc.previous_names.join(', '))})</span>`
               : '';
             const nthLabel = `${enc.next_encounter_number}. Karşılaşma`;
+            const avgScore = Number(enc.avg_perf_score ?? 0);
+            const avgKdaText = enc.avg_kills !== undefined
+              ? `Ort. ${enc.avg_kills}/${enc.avg_deaths}/${enc.avg_assists} · `
+              : '';
+            const avgScorePill = avgScore > 0
+              ? `<span class="perf-pill ${perfScoreClass(avgScore)}" title="Oyuncunun ortalama performans skoru">Skor ${avgScore.toFixed(1)}</span>`
+              : '';
             return `
               <article class="encounter-alert-card">
                 <div class="alert-card-head">
@@ -600,16 +648,17 @@
                       </div>
                       <span style="font-size:12px;color:var(--text-muted)">
                         Şampiyon: <strong style="color:var(--text)">${esc(p.champion_name)}</strong>
-                        · Önceki: ${enc.same_team_count} kez aynı takım, ${enc.enemy_team_count} kez rakip
+                        · ${esc(avgKdaText)}Önceki: ${enc.same_team_count} kez aynı takım, ${enc.enemy_team_count} kez rakip
                       </span>
                     </div>
                   </div>
                   <div class="alert-kpis">
+                    ${avgScorePill}
                     <span class="encounter-nth">${esc(nthLabel)}</span>
                     <span class="score-pill ${scoreCls}">${enc.my_wins}G - ${enc.my_losses}M</span>
                   </div>
                 </div>
-                ${renderMatchHistoryTable(enc.matches)}
+                ${renderMatchHistoryTable(enc.matches, p.puuid)}
               </article>
             `;
           }).join('')}
@@ -704,7 +753,7 @@
     const recent = data.recent_matches || [];
     const recentHtml = recent.length
       ? recent.map((m) => `
-          <div class="recent-mini-row" data-preview-match="${esc(m.match_id)}" title="Bu maçı lobi önizleme modunda aç">
+          <div class="recent-mini-row" data-score-match="${esc(m.match_id)}" title="10 oyuncu skor tablosunu aç">
             ${m.my_champion_icon ? `<img class="recent-mini-champ" src="${esc(m.my_champion_icon)}" alt="${esc(m.my_champion_display)}" />` : '<span class="recent-mini-champ"></span>'}
             <div class="recent-mini-meta">
               <strong>${esc(m.my_champion_display || m.my_champion_name)} · ${esc(m.queue_label)}</strong>
@@ -712,6 +761,10 @@
             </div>
             <span class="mono" style="font-size:12px;color:var(--text-muted)">${m.my_kills}/${m.my_deaths}/${m.my_assists}</span>
             <span class="badge ${m.is_remake ? 'badge-remake' : m.my_win ? 'badge-win' : 'badge-loss'}">${m.is_remake ? 'Remake' : m.my_win ? 'G' : 'M'}</span>
+            <span class="recent-mini-actions">
+              <button type="button" class="mini-action-btn" data-score-btn="${esc(m.match_id)}" title="10 oyuncu skor tablosunu gör">Skor</button>
+              <button type="button" class="mini-action-btn" data-preview-btn="${esc(m.match_id)}" title="Canlı lobi önizleme modunda aç">Önizle</button>
+            </span>
           </div>
         `).join('')
       : `<div style="font-size:12.5px;color:var(--text-dim)">Henüz arşivlenmiş maç yok.</div>`;
@@ -732,15 +785,24 @@
             ${syncBadgeHtml}
           </div>
           <div class="recent-mini-list">
-            <div class="recent-mini-title">Son Maçlar (Önizlemek için tıklayın)</div>
+            <div class="recent-mini-title">Son Maçlar (Skor veya Önizleme seçin)</div>
             ${recentHtml}
           </div>
         </div>
       </div>
     `;
 
-    els.liveContainer.querySelectorAll('[data-preview-match]').forEach((row) => {
-      row.addEventListener('click', () => loadLobbyPreview(row.dataset.previewMatch));
+    els.liveContainer.querySelectorAll('[data-score-match]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('[data-preview-btn]')) return;
+        openMatchDetailModal(row.dataset.scoreMatch, state.activePuuid);
+      });
+    });
+    els.liveContainer.querySelectorAll('[data-preview-btn]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        loadLobbyPreview(btn.dataset.previewBtn);
+      });
     });
   }
 
@@ -830,7 +892,7 @@
       renderEncountersTable();
     } catch (err) {
       if (seq === state.switchSeq) {
-        els.encountersBody.innerHTML = `<tr><td colspan="7" class="table-empty" style="color:#f4a4a4">Hata: ${esc(err.message)}</td></tr>`;
+        els.encountersBody.innerHTML = `<tr><td colspan="8" class="table-empty" style="color:#f4a4a4">Hata: ${esc(err.message)}</td></tr>`;
       }
     }
   }
@@ -843,7 +905,7 @@
       const hint = state.encounters.search && state.encounters.minGames > 1
         ? ` — "1 maçlıkları dahil et" kutusunu işaretleyerek tek karşılaşmaları da arayabilirsiniz.`
         : '';
-      els.encountersBody.innerHTML = `<tr><td colspan="7" class="table-empty">Eşleşen oyuncu bulunamadı${hint}</td></tr>`;
+      els.encountersBody.innerHTML = `<tr><td colspan="8" class="table-empty">Eşleşen oyuncu bulunamadı${hint}</td></tr>`;
       els.paginationRow.classList.add('hidden');
       return;
     }
@@ -860,6 +922,19 @@
         `<img src="${esc(c.icon_url)}" alt="${esc(c.name)}" title="${esc(c.name)}" loading="lazy" />`
       ).join('');
       const wrColor = p.win_rate >= 55 ? 'var(--win)' : p.win_rate <= 45 ? 'var(--loss)' : 'var(--text)';
+      const avgScore = Number(p.avg_perf_score ?? 0);
+      const scorePillHtml = `<span class="perf-pill ${perfScoreClass(avgScore)}" title="1.0-10.0 arası ortalama performans skoru">${avgScore.toFixed(1)}</span>`;
+      const avgKdaText = `${Number(p.avg_kills ?? 0).toFixed(1)}/${Number(p.avg_deaths ?? 0).toFixed(1)}/${Number(p.avg_assists ?? 0).toFixed(1)}`;
+      const kdaRatioText = Number(p.kda_ratio ?? 0).toFixed(2);
+      const mvpTag = (p.mvp_ace_count || 0) > 0
+        ? `<span class="badge badge-mvp">${p.mvp_ace_count} MVP/ACE</span>`
+        : '';
+      const feedTag = (p.feed_count || 0) > 0
+        ? `<span class="badge badge-feed">${p.feed_count} Feed</span>`
+        : '';
+      const scoreTagsHtml = (mvpTag || feedTag)
+        ? `<div class="player-score-tags">${mvpTag}${feedTag}</div>`
+        : '';
 
       let rowHtml = `
         <tr class="player-row ${isExpanded ? 'expanded' : ''}" data-puuid="${esc(p.puuid)}">
@@ -873,6 +948,16 @@
             </div>
           </td>
           <td><span class="games-count-badge">${p.total_games} maç</span></td>
+          <td>
+            <div class="player-score-cell">
+              <div class="player-score-top">
+                ${scorePillHtml}
+                <span class="mono" style="font-size:12px;color:var(--text)">${esc(avgKdaText)}</span>
+              </div>
+              <span class="record-wr mono">${esc(kdaRatioText)} KDA</span>
+              ${scoreTagsHtml}
+            </div>
+          </td>
           <td>
             <div class="record-block">
               <span class="mono" style="font-weight:600;color:${wrColor}">${p.my_wins}G - ${p.my_losses}M</span>
@@ -897,7 +982,7 @@
         const detail = state.expandedPuuids.get(p.puuid);
         rowHtml += `
           <tr class="detail-row">
-            <td colspan="7">
+            <td colspan="8">
               <div class="detail-drawer">
                 ${renderPlayerDetailDrawer(detail)}
               </div>
@@ -935,7 +1020,211 @@
         </div>
       `
       : '';
-    return aliasHtml + renderMatchHistoryTable(detail.matches);
+    const avgScore = Number(detail.avg_perf_score ?? 0);
+    const dmgVal = detail.avg_damage > 0 ? formatNum(detail.avg_damage) : '—';
+    const summaryHtml = `
+      <div class="player-perf-summary">
+        <div class="perf-stat-pair">
+          <span>Ort. K/D/A</span>
+          <strong>${Number(detail.avg_kills ?? 0).toFixed(1)}/${Number(detail.avg_deaths ?? 0).toFixed(1)}/${Number(detail.avg_assists ?? 0).toFixed(1)} (${Number(detail.kda_ratio ?? 0).toFixed(2)})</strong>
+        </div>
+        <div class="perf-stat-pair">
+          <span>Ort. Skor</span>
+          <span class="perf-pill ${perfScoreClass(avgScore)}">${avgScore.toFixed(1)}</span>
+        </div>
+        <div class="perf-stat-pair">
+          <span>Ort. Hasar</span>
+          <strong>${esc(dmgVal)}</strong>
+        </div>
+        <div class="perf-stat-pair">
+          <span>Ort. CS/dk</span>
+          <strong>${Number(detail.avg_cs_per_min ?? 0).toFixed(1)}</strong>
+        </div>
+        <div class="perf-stat-pair">
+          <span>MVP/ACE</span>
+          <strong style="color:${(detail.mvp_ace_count || 0) > 0 ? '#f2cf7e' : 'var(--text-muted)'}">${detail.mvp_ace_count || 0}</strong>
+        </div>
+        <div class="perf-stat-pair">
+          <span>Feed</span>
+          <strong style="color:${(detail.feed_count || 0) > 0 ? '#f49797' : 'var(--text-muted)'}">${detail.feed_count || 0}</strong>
+        </div>
+      </div>
+    `;
+    return aliasHtml + summaryHtml + renderMatchHistoryTable(detail.matches, detail.puuid);
+  }
+
+  /* -------------------- Match Scoreboard Modal -------------------- */
+
+  let activeModalMatchReqSeq = 0;
+
+  async function openMatchDetailModal(matchId, focusPuuid = '') {
+    if (!matchId) return;
+    activeModalMatchReqSeq += 1;
+    const reqSeq = activeModalMatchReqSeq;
+
+    els.matchDetailTitle.textContent = `Maç Skorbordu · ${matchId}`;
+    els.matchDetailMeta.textContent = 'Yükleniyor…';
+    els.matchDetailBody.innerHTML = `
+      <div class="state-panel loading-state">
+        <span class="mini-spinner" aria-hidden="true"></span>
+        <span>10 oyuncu skorbordu ve detaylı istatistikler yükleniyor…</span>
+      </div>
+    `;
+    els.matchDetailModal.classList.remove('hidden');
+
+    try {
+      const p = new URLSearchParams();
+      if (state.activePuuid) p.set('account_puuid', state.activePuuid);
+      if (focusPuuid) p.set('focus_puuid', focusPuuid);
+      const qs = p.toString();
+      const url = `/api/matches/${encodeURIComponent(matchId)}${qs ? `?${qs}` : ''}`;
+      const data = await apiFetch(url);
+      if (reqSeq !== activeModalMatchReqSeq) return;
+      renderMatchScoreboard(data);
+    } catch (err) {
+      if (reqSeq !== activeModalMatchReqSeq) return;
+      els.matchDetailMeta.textContent = 'Yükleme hatası';
+      els.matchDetailBody.innerHTML = `<div class="state-panel" style="color:#f4a4a4">Maç detayı alınamadı: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function closeMatchDetailModal() {
+    activeModalMatchReqSeq += 1;
+    els.matchDetailModal.classList.add('hidden');
+  }
+
+  function renderMatchScoreboard(data) {
+    const myResultBadge = data.is_remake
+      ? '<span class="badge badge-remake">Remake</span>'
+      : data.account_win === true
+        ? '<span class="badge badge-win">Galibiyet</span>'
+        : data.account_win === false
+          ? '<span class="badge badge-loss">Mağlubiyet</span>'
+          : '';
+    els.matchDetailTitle.textContent = `${data.queue_label || 'Maç'} · ${data.match_id}`;
+    els.matchDetailMeta.innerHTML = `
+      ${myResultBadge}
+      <span class="mono">${esc(formatDateTime(data.game_creation))}</span>
+      <span class="mono">${esc(formatDuration(data.game_duration))}</span>
+      ${!data.stats_enriched ? '<span class="badge badge-nick">Temel DB verisi (hasar/item henüz zenginleştirilmedi)</span>' : ''}
+    `;
+
+    const renderTeam = (team, cls) => {
+      if (!team) return '';
+      const resultText = data.is_remake ? 'Remake' : team.win ? 'Zafer' : 'Yenilgi';
+      const resultCls = data.is_remake ? 'badge-remake' : team.win ? 'badge-win' : 'badge-loss';
+      const playersHtml = (team.players || []).map((pl) => {
+        const rowCls = [];
+        if (pl.is_me) rowCls.push('sb-row-me');
+        if (pl.is_focused && !pl.is_me) rowCls.push('sb-row-focus');
+        const badges = [];
+        if (pl.is_me) badges.push('<span class="badge badge-me">Sen</span>');
+        else if (pl.is_focused) badges.push('<span class="badge badge-nick">Odak</span>');
+        else if (pl.encounter_count >= 2) {
+          badges.push(`<span class="badge" style="background:rgba(229,169,60,0.16);color:#f3c46c">${pl.encounter_count}x</span>`);
+        }
+        const prevNote = pl.previous_names && pl.previous_names.length
+          ? ` · eski: ${esc(pl.previous_names.join(', '))}`
+          : '';
+        const roleChip = pl.role_label ? `<span class="sb-role-chip">${esc(pl.role_label)}</span>` : '';
+        const kdaRatio = pl.is_perfect_kda ? 'Kusursuz' : `${Number(pl.kda_ratio || 0).toFixed(2)} KDA`;
+        const kpText = data.stats_enriched || pl.kp_pct > 0 ? ` · %${Number(pl.kp_pct || 0).toFixed(0)} KP` : '';
+        const dmgVal = data.stats_enriched ? formatNum(pl.total_damage_dealt_to_champions) : '—';
+        const dmgShare = data.stats_enriched ? `%${Number(pl.damage_share_pct || 0).toFixed(0)}` : '';
+        const dmgWidth = data.stats_enriched ? Math.max(0, Math.min(100, Number(pl.damage_pct_of_max || 0))) : 0;
+        const goldVal = data.stats_enriched ? formatNum(pl.gold_earned) : '—';
+        const visionVal = data.stats_enriched ? String(pl.vision_score ?? 0) : '—';
+        const itemsHtml = (pl.item_icons || []).slice(0, 7).map((it, idx) => {
+          const trinketCls = idx === 6 ? ' item-trinket' : '';
+          if (it && it.id > 0 && it.icon_url) {
+            return `<img class="item-icon${trinketCls}" src="${esc(it.icon_url)}" alt="Item ${it.id}" title="Item #${it.id}" loading="lazy" />`;
+          }
+          return `<span class="item-slot-empty${trinketCls}"></span>`;
+        }).join('');
+        const perfScore = Number(pl.perf_score ?? 5.0);
+        const rankHtml = pl.perf_rank ? `<span class="mono" style="font-size:10.5px;color:var(--text-dim)">#${pl.perf_rank}</span>` : '';
+        const tagBadge = renderPerfTagBadge(pl.perf_tag, pl.perf_label);
+
+        return `
+          <tr class="${rowCls.join(' ')}">
+            <td>
+              <div class="sb-player-cell">
+                <div class="sb-champ-wrap">
+                  ${pl.champion_icon ? `<img class="sb-champ-icon" src="${esc(pl.champion_icon)}" alt="${esc(pl.champion_display || pl.champion_name)}" loading="lazy" />` : '<span class="sb-champ-icon"></span>'}
+                  ${pl.champ_level > 0 ? `<span class="sb-lvl">${pl.champ_level}</span>` : ''}
+                </div>
+                <div class="sb-names">
+                  <strong>${roleChip}${esc(pl.riot_id)}${badges.join('')}</strong>
+                  <span class="sb-sub">${esc(pl.champion_display || pl.champion_name)}${prevNote}</span>
+                </div>
+              </div>
+            </td>
+            <td class="mono">
+              <div style="font-weight:600;color:var(--text)">${pl.kills}/${pl.deaths}/${pl.assists}</div>
+              <div class="sb-sub">${esc(kdaRatio)}${esc(kpText)}</div>
+            </td>
+            <td class="dmg-cell">
+              <div class="dmg-text mono">
+                <span>${esc(dmgVal)}</span>
+                <span style="color:var(--text-muted)">${esc(dmgShare)}</span>
+              </div>
+              <div class="dmg-bar-track">
+                <div class="dmg-bar-fill" style="width:${dmgWidth}%"></div>
+              </div>
+            </td>
+            <td class="mono">
+              <div>${pl.cs} <span class="sb-sub">(${Number(pl.cs_per_min || 0).toFixed(1)}/dk)</span></div>
+              <div class="sb-sub">${esc(goldVal)} altın</div>
+            </td>
+            <td class="mono" style="text-align:center">${esc(visionVal)}</td>
+            <td><div class="items-grid">${itemsHtml}</div></td>
+            <td>
+              <div class="history-perf-cell">
+                <span class="perf-pill ${perfScoreClass(perfScore)}">${perfScore.toFixed(1)}</span>
+                ${rankHtml}
+                ${tagBadge}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      return `
+        <section class="scoreboard-team ${cls}">
+          <div class="scoreboard-team-head">
+            <div class="scoreboard-team-title">
+              <span>${esc(team.team_label)}</span>
+              <span class="badge ${resultCls}">${resultText}</span>
+            </div>
+            <div class="scoreboard-team-totals mono">
+              <span>K/D/A: <strong style="color:var(--text)">${team.total_kills}/${team.total_deaths}/${team.total_assists}</strong></span>
+              ${data.stats_enriched ? `<span>Hasar: <strong style="color:var(--text)">${esc(formatNum(team.total_damage))}</strong></span>` : ''}
+              ${data.stats_enriched ? `<span>Altın: <strong style="color:var(--text)">${esc(formatNum(team.total_gold))}</strong></span>` : ''}
+            </div>
+          </div>
+          <div class="scoreboard-table-wrap">
+            <table class="scoreboard-table">
+              <thead>
+                <tr>
+                  <th>Oyuncu</th>
+                  <th>KDA / KP</th>
+                  <th>Hasar</th>
+                  <th>CS / Altın</th>
+                  <th style="text-align:center">Görüş</th>
+                  <th>Eşyalar</th>
+                  <th>Skor / Etiket</th>
+                </tr>
+              </thead>
+              <tbody>${playersHtml}</tbody>
+            </table>
+          </div>
+        </section>
+      `;
+    };
+
+    els.matchDetailBody.innerHTML =
+      renderTeam(data.blue_team, 'blue') +
+      renderTeam(data.red_team, 'red');
   }
 
   async function toggleExpandPlayer(puuid) {
@@ -1250,8 +1539,23 @@
     });
     els.confirmRemoveAccountBtn.addEventListener('click', handleConfirmRemoveAccount);
 
+    els.closeMatchDetailModal.addEventListener('click', closeMatchDetailModal);
+    els.matchDetailModal.addEventListener('click', (e) => {
+      if (e.target === els.matchDetailModal) closeMatchDetailModal();
+    });
+
+    document.addEventListener('click', (e) => {
+      const row = e.target.closest('tr.history-row-clickable');
+      if (!row) return;
+      const matchId = row.dataset.matchId;
+      if (matchId) {
+        openMatchDetailModal(matchId, row.dataset.focusPuuid || '');
+      }
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (!els.matchDetailModal.classList.contains('hidden')) closeMatchDetailModal();
       if (!els.apiKeyModal.classList.contains('hidden')) closeApiKeyModal();
       if (!els.addAccountModal.classList.contains('hidden')) closeAddAccountModal();
       if (!els.removeAccountModal.classList.contains('hidden')) closeRemoveAccountModal();

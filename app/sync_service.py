@@ -536,11 +536,18 @@ class SyncService:
                         }
                     )
 
+                # Enrich any previously stored matches missing damage/gold/vision/items (diff-only!)
+                enriched_count = await self.enrich_unenriched_matches(resolved_puuid, region)
+                if st["state"] == "api_key_expired":
+                    return {"status": "api_key_expired", "fetched": fetched, "enriched_matches": enriched_count}
+
                 # Refresh repeat player current Riot IDs only when new matches arrived,
                 # on first completed backfill, or when explicitly forced.
                 renamed_count = 0
                 if fetched > 0 or not already_completed or force_identity_refresh:
                     renamed_count = await self.refresh_repeat_player_identities(resolved_puuid, region)
+                    if st["state"] == "api_key_expired":
+                        return {"status": "api_key_expired", "fetched": fetched, "enriched_matches": enriched_count}
 
                 await asyncio.to_thread(
                     self.db.mark_account_synced, resolved_puuid, backfill_completed=True
@@ -548,6 +555,8 @@ class SyncService:
 
                 finish_ms = int(time.time() * 1000)
                 phase_summary = f"Tamamlandı ({total_disc} maç tarandı, +{fetched} yeni"
+                if enriched_count:
+                    phase_summary += f", {enriched_count} maç detaylandırıldı"
                 if renamed_count:
                     phase_summary += f", {renamed_count} nick güncellendi"
                 phase_summary += ")"
@@ -555,6 +564,7 @@ class SyncService:
                 st.update(
                     {
                         "state": "completed",
+                        "fetched_this_run": fetched,
                         "phase_label": phase_summary,
                         "remaining": 0,
                         "progress_pct": 100.0 if not self._stop_event.is_set() else st["progress_pct"],
@@ -569,6 +579,7 @@ class SyncService:
                     "puuid": resolved_puuid,
                     "discovered": total_disc,
                     "fetched": fetched,
+                    "enriched_matches": enriched_count,
                     "renamed_repeat_players": renamed_count,
                 }
             except RiotApiKeyExpiredError as exc:
@@ -586,6 +597,116 @@ class SyncService:
                 return {"status": "error", "error": str(exc)}
             finally:
                 self._active_sync_puuid = None
+
+    def _region_from_match_id(self, match_id: str, fallback: str) -> str:
+        if "_" in match_id:
+            prefix = match_id.split("_", 1)[0].strip().lower()
+            if prefix in PLATFORM_TO_REGION:
+                return get_region_for_platform(prefix)
+        return fallback
+
+    async def enrich_unenriched_matches(self, target_puuid: str, target_region: str) -> int:
+        """Backfill rich post-game stats (damage, gold, vision, items, scores) for unenriched matches."""
+        unenriched = await asyncio.to_thread(self.db.get_unenriched_match_ids, target_puuid)
+        if not unenriched:
+            return 0
+
+        st = self._status_for(target_puuid)
+        total = len(unenriched)
+        enriched = 0
+        t_start = time.monotonic()
+
+        st.update(
+            {
+                "state": "backfilling",
+                "total_discovered": total,
+                "remaining": total,
+                "progress_pct": 0.0,
+                "phase_label": f"Detaylı maç istatistikleri tamamlanıyor... (0/{total})",
+            }
+        )
+
+        for idx, match_id in enumerate(unenriched, start=1):
+            if self._stop_event.is_set() or target_puuid in self._cancelled_puuids:
+                break
+            region = self._region_from_match_id(match_id, target_region)
+            try:
+                match_json = await self.riot.get_match(match_id, region, priority=False)
+            except RiotApiKeyExpiredError:
+                self._mark_key_expired(target_puuid, "Maç detayları çekilirken API Key süresi doldu.")
+                break
+            except RiotApiError as exc:
+                logger.warning("Skipping stats enrichment for %s: %s", match_id, exc)
+                continue
+
+            ok = await asyncio.to_thread(self.db.enrich_match_stats, match_json)
+            if ok:
+                enriched += 1
+
+            rem = max(0, total - idx)
+            elapsed = max(0.1, time.monotonic() - t_start)
+            eta = int(rem * (elapsed / idx)) if rem > 0 else 0
+            st.update(
+                {
+                    "fetched_this_run": enriched,
+                    "remaining": rem,
+                    "progress_pct": round((idx / total) * 100, 1),
+                    "eta_seconds": eta,
+                    "rate_limit_wait_sec": 0,
+                    "phase_label": f"Detaylı maç istatistikleri tamamlanıyor... ({idx}/{total})",
+                }
+            )
+
+        return enriched
+
+    async def get_match_scoreboard(
+        self,
+        match_id: str,
+        account_puuid: str | None = None,
+        focus_puuid: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Return 10-player scoreboard from SQLite, enriching on-demand from Riot API if not yet enriched."""
+        acct = self.resolve_account(account_puuid)
+        target_account = acct["puuid"] if acct else (account_puuid or self.my_puuid or None)
+        fallback_region = acct["region"] if acct else self.settings.riot_region
+
+        scoreboard = await asyncio.to_thread(
+            self.db.get_full_match_scoreboard,
+            match_id,
+            target_account,
+            focus_puuid,
+        )
+        if not scoreboard:
+            return None
+
+        if not scoreboard.get("stats_enriched") and self.riot.api_key:
+            region = self._region_from_match_id(match_id, fallback_region)
+            try:
+                match_json = await self.riot.get_match(match_id, region, priority=True)
+                await asyncio.to_thread(self.db.enrich_match_stats, match_json)
+                refreshed = await asyncio.to_thread(
+                    self.db.get_full_match_scoreboard,
+                    match_id,
+                    target_account,
+                    focus_puuid,
+                )
+                if refreshed:
+                    scoreboard = refreshed
+            except RiotApiError as exc:
+                logger.warning("On-demand enrichment failed for %s (%s); returning basic DB stats", match_id, exc)
+
+        # Attach Data Dragon champion and item icons
+        for team_key in ("blue_team", "red_team"):
+            for p in scoreboard[team_key]["players"]:
+                ci = self.ddragon.by_id(p["champion_id"], p["champion_name"])
+                p["champion_display"] = ci["name"]
+                p["champion_icon"] = ci["icon_url"]
+                p["item_icons"] = [
+                    {"id": int(item_id), "icon_url": self.ddragon.item_icon_url(item_id)}
+                    for item_id in p.get("items", [])
+                ]
+
+        return scoreboard
 
     async def refresh_repeat_player_identities(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.constants import QUEUE_GROUPS, get_queue_label
+from app.scoring import compute_match_scores, get_role_sort_key, get_tag_label
 
 
 def normalize_text(value: str | None) -> str:
@@ -163,6 +165,105 @@ class Database:
                 """
             )
             self._conn.commit()
+            self._migrate_schema()
+            self._backfill_missing_scores()
+
+    def _migrate_schema(self) -> None:
+        """Safely add rich post-game stats columns to existing databases without data loss."""
+        with self._lock:
+            match_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(matches)").fetchall()
+            }
+            if "stats_enriched" not in match_cols:
+                self._conn.execute(
+                    "ALTER TABLE matches ADD COLUMN stats_enriched INTEGER NOT NULL DEFAULT 0"
+                )
+
+            mp_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(match_participants)").fetchall()
+            }
+            mp_additions = [
+                ("total_damage_dealt_to_champions", "INTEGER NOT NULL DEFAULT 0"),
+                ("total_damage_taken", "INTEGER NOT NULL DEFAULT 0"),
+                ("gold_earned", "INTEGER NOT NULL DEFAULT 0"),
+                ("vision_score", "INTEGER NOT NULL DEFAULT 0"),
+                ("champ_level", "INTEGER NOT NULL DEFAULT 0"),
+                ("items_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("multikill_max", "INTEGER NOT NULL DEFAULT 0"),
+                ("perf_score", "REAL NOT NULL DEFAULT 0.0"),
+                ("perf_tag", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for col_name, col_def in mp_additions:
+                if col_name not in mp_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE match_participants ADD COLUMN {col_name} {col_def}"
+                    )
+            self._conn.commit()
+
+    def _backfill_missing_scores(self) -> None:
+        """Compute baseline perf_score/perf_tag for any previously stored matches missing scores."""
+        with self._lock:
+            pending = self._conn.execute(
+                """
+                SELECT DISTINCT m.match_id, m.game_duration, m.is_remake, m.stats_enriched
+                FROM matches m
+                JOIN match_participants mp ON mp.match_id = m.match_id
+                WHERE mp.perf_score = 0.0
+                """
+            ).fetchall()
+            if not pending:
+                return
+
+            for row in pending:
+                mid = str(row["match_id"])
+                parts = [
+                    dict(p)
+                    for p in self._conn.execute(
+                        "SELECT * FROM match_participants WHERE match_id = ?",
+                        (mid,),
+                    ).fetchall()
+                ]
+                scores = compute_match_scores(
+                    parts,
+                    game_duration=int(row["game_duration"] or 0),
+                    is_remake=bool(row["is_remake"]),
+                    stats_enriched=bool(row["stats_enriched"]),
+                )
+                for p_puuid, sc in scores.items():
+                    self._conn.execute(
+                        """
+                        UPDATE match_participants
+                        SET perf_score = ?, perf_tag = ?
+                        WHERE match_id = ? AND puuid = ?
+                        """,
+                        (sc["perf_score"], sc["perf_tag"], mid, p_puuid),
+                    )
+            self._conn.commit()
+
+    @staticmethod
+    def _extract_rich_fields(p: dict[str, Any]) -> dict[str, Any]:
+        items = [int(p.get(f"item{i}") or 0) for i in range(7)]
+        if int(p.get("pentaKills") or 0) > 0:
+            multikill = 5
+        elif int(p.get("quadraKills") or 0) > 0:
+            multikill = 4
+        elif int(p.get("tripleKills") or 0) > 0:
+            multikill = 3
+        elif int(p.get("doubleKills") or 0) > 0:
+            multikill = 2
+        else:
+            multikill = 0
+        return {
+            "total_damage_dealt_to_champions": int(p.get("totalDamageDealtToChampions") or 0),
+            "total_damage_taken": int(p.get("totalDamageTaken") or 0),
+            "gold_earned": int(p.get("goldEarned") or 0),
+            "vision_score": int(p.get("visionScore") or 0),
+            "champ_level": int(p.get("champLevel") or 0),
+            "items_json": json.dumps(items),
+            "multikill_max": multikill,
+        }
 
     def close(self) -> None:
         with self._lock:
@@ -401,13 +502,47 @@ class Database:
                 return False
 
             try:
+                normalized_parts: list[dict[str, Any]] = []
+                for idx, p in enumerate(participants):
+                    raw_puuid = str(p.get("puuid") or "").strip()
+                    is_bot = _is_bot_puuid(raw_puuid)
+                    team_id = int(p.get("teamId") or 0)
+                    champ_id = int(p.get("championId") or 0)
+                    stored_puuid = f"BOT_{match_id}_{team_id}_{champ_id}_{idx}" if is_bot else raw_puuid
+                    rich = self._extract_rich_fields(p)
+                    cs = int(p.get("totalMinionsKilled") or 0) + int(p.get("neutralMinionsKilled") or 0)
+                    normalized_parts.append(
+                        {
+                            "raw": p,
+                            "puuid": stored_puuid,
+                            "is_bot": is_bot,
+                            "team_id": team_id,
+                            "champion_id": champ_id,
+                            "champion_name": str(p.get("championName") or "Unknown"),
+                            "kills": int(p.get("kills") or 0),
+                            "deaths": int(p.get("deaths") or 0),
+                            "assists": int(p.get("assists") or 0),
+                            "win": 1 if p.get("win") else 0,
+                            "team_position": str(p.get("teamPosition") or p.get("individualPosition") or ""),
+                            "cs": cs,
+                            **rich,
+                        }
+                    )
+
+                scores = compute_match_scores(
+                    normalized_parts,
+                    game_duration=game_duration,
+                    is_remake=bool(is_remake),
+                    stats_enriched=True,
+                )
+
                 self._conn.execute(
                     """
                     INSERT INTO matches (
                         match_id, game_creation, game_duration, queue_id, game_mode,
                         my_puuid, my_win, my_team_id, my_champion_id, my_champion_name,
-                        my_kills, my_deaths, my_assists, is_remake, fetched_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        my_kills, my_deaths, my_assists, is_remake, stats_enriched, fetched_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                     """,
                     (
                         match_id,
@@ -428,34 +563,30 @@ class Database:
                     ),
                 )
 
-                for idx, p in enumerate(participants):
-                    raw_puuid = str(p.get("puuid") or "").strip()
-                    is_bot = _is_bot_puuid(raw_puuid)
-                    team_id = int(p.get("teamId") or 0)
-                    champ_id = int(p.get("championId") or 0)
-                    champ_name = str(p.get("championName") or "Unknown")
-
-                    if is_bot:
-                        stored_puuid = f"BOT_{match_id}_{team_id}_{champ_id}_{idx}"
-                    else:
-                        stored_puuid = raw_puuid
-
+                for np in normalized_parts:
+                    p = np["raw"]
+                    stored_puuid = np["puuid"]
+                    is_bot = np["is_bot"]
+                    team_id = np["team_id"]
                     game_name = str(
                         p.get("riotIdGameName") or p.get("summonerName") or ("Bot" if is_bot else "Unknown")
                     ).strip()
                     tag_line = str(p.get("riotIdTagline") or "").strip()
                     riot_id = _format_riot_id(game_name, tag_line)
-                    cs = int(p.get("totalMinionsKilled") or 0) + int(p.get("neutralMinionsKilled") or 0)
                     is_me = 1 if (not is_bot and stored_puuid == my_puuid) else 0
                     same_team = 1 if team_id == my_team_id else 0
+                    sc = scores.get(stored_puuid, {})
 
                     self._conn.execute(
                         """
                         INSERT OR IGNORE INTO match_participants (
                             match_id, puuid, riot_id, game_name, tag_line,
                             team_id, champion_id, champion_name, kills, deaths, assists,
-                            win, team_position, cs, is_me, same_team_as_me, is_bot
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            win, team_position, cs, is_me, same_team_as_me, is_bot,
+                            total_damage_dealt_to_champions, total_damage_taken,
+                            gold_earned, vision_score, champ_level, items_json,
+                            multikill_max, perf_score, perf_tag
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             match_id,
@@ -464,17 +595,26 @@ class Database:
                             game_name,
                             tag_line,
                             team_id,
-                            champ_id,
-                            champ_name,
-                            int(p.get("kills") or 0),
-                            int(p.get("deaths") or 0),
-                            int(p.get("assists") or 0),
-                            1 if p.get("win") else 0,
-                            str(p.get("teamPosition") or p.get("individualPosition") or ""),
-                            cs,
+                            np["champion_id"],
+                            np["champion_name"],
+                            np["kills"],
+                            np["deaths"],
+                            np["assists"],
+                            np["win"],
+                            np["team_position"],
+                            np["cs"],
                             is_me,
                             same_team,
                             1 if is_bot else 0,
+                            np["total_damage_dealt_to_champions"],
+                            np["total_damage_taken"],
+                            np["gold_earned"],
+                            np["vision_score"],
+                            np["champ_level"],
+                            np["items_json"],
+                            np["multikill_max"],
+                            float(sc.get("perf_score") or 5.0),
+                            str(sc.get("perf_tag") or "normal"),
                         ),
                     )
 
@@ -525,6 +665,137 @@ class Database:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def enrich_match_stats(self, match_json: dict[str, Any]) -> bool:
+        """Persist rich post-game stats and recalculated scores for an existing match in SQLite."""
+        metadata = match_json.get("metadata") or {}
+        info = match_json.get("info") or {}
+        match_id = str(metadata.get("matchId") or "").strip()
+        participants = info.get("participants") or []
+        if not match_id or not participants:
+            return False
+
+        raw_duration = int(info.get("gameDuration") or 0)
+        if not info.get("gameEndTimestamp") and raw_duration > 100000:
+            game_duration = raw_duration // 1000
+        else:
+            game_duration = raw_duration
+
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT is_remake FROM matches WHERE match_id = ?",
+                (match_id,),
+            ).fetchone()
+            if not row:
+                return False
+            is_remake = bool(row["is_remake"])
+
+            normalized_parts: list[dict[str, Any]] = []
+            for idx, p in enumerate(participants):
+                raw_puuid = str(p.get("puuid") or "").strip()
+                is_bot = _is_bot_puuid(raw_puuid)
+                team_id = int(p.get("teamId") or 0)
+                champ_id = int(p.get("championId") or 0)
+                stored_puuid = f"BOT_{match_id}_{team_id}_{champ_id}_{idx}" if is_bot else raw_puuid
+                rich = self._extract_rich_fields(p)
+                cs = int(p.get("totalMinionsKilled") or 0) + int(p.get("neutralMinionsKilled") or 0)
+                normalized_parts.append(
+                    {
+                        "puuid": stored_puuid,
+                        "is_bot": is_bot,
+                        "team_id": team_id,
+                        "champion_id": champ_id,
+                        "kills": int(p.get("kills") or 0),
+                        "deaths": int(p.get("deaths") or 0),
+                        "assists": int(p.get("assists") or 0),
+                        "win": 1 if p.get("win") else 0,
+                        "team_position": str(p.get("teamPosition") or p.get("individualPosition") or ""),
+                        "cs": cs,
+                        **rich,
+                    }
+                )
+
+            scores = compute_match_scores(
+                normalized_parts,
+                game_duration=game_duration,
+                is_remake=is_remake,
+                stats_enriched=True,
+            )
+
+            try:
+                for np in normalized_parts:
+                    sc = scores.get(np["puuid"], {})
+                    self._conn.execute(
+                        """
+                        UPDATE match_participants
+                        SET
+                            team_position = CASE WHEN ? != '' THEN ? ELSE team_position END,
+                            cs = ?,
+                            total_damage_dealt_to_champions = ?,
+                            total_damage_taken = ?,
+                            gold_earned = ?,
+                            vision_score = ?,
+                            champ_level = ?,
+                            items_json = ?,
+                            multikill_max = ?,
+                            perf_score = ?,
+                            perf_tag = ?
+                        WHERE match_id = ? AND puuid = ?
+                        """,
+                        (
+                            np["team_position"],
+                            np["team_position"],
+                            np["cs"],
+                            np["total_damage_dealt_to_champions"],
+                            np["total_damage_taken"],
+                            np["gold_earned"],
+                            np["vision_score"],
+                            np["champ_level"],
+                            np["items_json"],
+                            np["multikill_max"],
+                            float(sc.get("perf_score") or 5.0),
+                            str(sc.get("perf_tag") or "normal"),
+                            match_id,
+                            np["puuid"],
+                        ),
+                    )
+                self._conn.execute(
+                    "UPDATE matches SET stats_enriched = 1 WHERE match_id = ?",
+                    (match_id,),
+                )
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def get_unenriched_match_ids(self, puuid: str | None = None, limit: int = 500) -> list[str]:
+        """Return match IDs whose detailed post-game stats have not yet been enriched."""
+        safe_limit = max(1, min(5000, int(limit)))
+        with self._lock:
+            if puuid:
+                rows = self._conn.execute(
+                    """
+                    SELECT m.match_id
+                    FROM matches m
+                    JOIN match_participants me ON me.match_id = m.match_id AND me.puuid = ?
+                    WHERE m.stats_enriched = 0
+                    ORDER BY m.game_creation DESC
+                    LIMIT ?
+                    """,
+                    (puuid, safe_limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT match_id FROM matches
+                    WHERE stats_enriched = 0
+                    ORDER BY game_creation DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+            return [str(r["match_id"]) for r in rows]
 
     def observe_live_player_alias(self, puuid: str, riot_id: str, now_ms: int | None = None) -> None:
         """Update a known player's latest Riot ID when observed in Spectator-v5."""
@@ -735,7 +1006,14 @@ class Database:
                     mp.deaths AS their_deaths,
                     mp.assists AS their_assists,
                     mp.riot_id AS their_riot_id,
-                    mp.team_position AS their_position
+                    mp.team_position AS their_position,
+                    mp.cs AS their_cs,
+                    mp.total_damage_dealt_to_champions AS their_damage,
+                    mp.gold_earned AS their_gold,
+                    mp.vision_score AS their_vision,
+                    mp.perf_score AS their_perf_score,
+                    mp.perf_tag AS their_perf_tag,
+                    m.stats_enriched AS stats_enriched
                 FROM match_participants mp
                 JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
                 JOIN matches m ON m.match_id = mp.match_id
@@ -769,12 +1047,44 @@ class Database:
             enemy_team_count = 0
             enemy_team_wins = 0
             enemy_team_losses = 0
+            sum_k = 0
+            sum_d = 0
+            sum_a = 0
+            sum_score = 0.0
+            sum_dmg = 0
+            dmg_games = 0
+            sum_cs_min = 0.0
+            mvp_ace_count = 0
+            feed_count = 0
             history_items: list[dict[str, Any]] = []
 
             for r in rows:
                 is_remake = bool(r["is_remake"])
                 win = bool(r["my_win"])
                 same_team = bool(r["same_team_as_me"])
+                tk = int(r["their_kills"] or 0)
+                td = int(r["their_deaths"] or 0)
+                ta = int(r["their_assists"] or 0)
+                tdmg = int(r["their_damage"] or 0)
+                tcs = int(r["their_cs"] or 0)
+                tscore = round(float(r["their_perf_score"] or 0.0), 1)
+                ttag = str(r["their_perf_tag"] or "normal")
+                dur = int(r["game_duration"] or 0)
+                enriched = bool(r["stats_enriched"])
+
+                sum_k += tk
+                sum_d += td
+                sum_a += ta
+                sum_score += tscore
+                sum_cs_min += tcs / max(1.0, dur / 60.0)
+                if enriched and tdmg > 0:
+                    sum_dmg += tdmg
+                    dmg_games += 1
+                if not is_remake:
+                    if ttag in ("mvp", "ace"):
+                        mvp_ace_count += 1
+                    elif ttag == "feed":
+                        feed_count += 1
 
                 if is_remake:
                     remakes += 1
@@ -802,17 +1112,25 @@ class Database:
                     {
                         "match_id": str(r["match_id"]),
                         "game_creation": int(r["game_creation"]),
-                        "game_duration": int(r["game_duration"]),
+                        "game_duration": dur,
                         "queue_id": int(r["queue_id"]),
                         "queue_label": get_queue_label(int(r["queue_id"])),
                         "same_team": same_team,
                         "their_champion_id": int(r["their_champion_id"]),
                         "their_champion_name": str(r["their_champion_name"]),
-                        "their_kills": int(r["their_kills"]),
-                        "their_deaths": int(r["their_deaths"]),
-                        "their_assists": int(r["their_assists"]),
+                        "their_kills": tk,
+                        "their_deaths": td,
+                        "their_assists": ta,
                         "their_riot_id": str(r["their_riot_id"]),
                         "their_position": str(r["their_position"] or ""),
+                        "their_cs": tcs,
+                        "their_damage": tdmg,
+                        "their_gold": int(r["their_gold"] or 0),
+                        "their_vision": int(r["their_vision"] or 0),
+                        "their_perf_score": tscore,
+                        "their_perf_tag": ttag,
+                        "their_perf_label": get_tag_label(ttag),
+                        "stats_enriched": enriched,
                         "my_champion_id": int(r["my_champion_id"]),
                         "my_champion_name": str(r["my_champion_name"]),
                         "my_kills": int(r["my_kills"]),
@@ -823,14 +1141,15 @@ class Database:
                     }
                 )
 
+            n = len(history_items)
             pinfo = players_by_puuid.get(puuid, {})
             cur_riot_id = str(pinfo.get("current_riot_id") or history_items[0]["their_riot_id"])
             result[puuid] = {
                 "puuid": puuid,
                 "current_riot_id": cur_riot_id,
                 "previous_names": prev_names.get(puuid, []),
-                "encounter_count": len(history_items),
-                "next_encounter_number": len(history_items) + 1,
+                "encounter_count": n,
+                "next_encounter_number": n + 1,
                 "my_wins": my_wins,
                 "my_losses": my_losses,
                 "remakes": remakes,
@@ -841,6 +1160,15 @@ class Database:
                 "enemy_team_count": enemy_team_count,
                 "enemy_team_wins": enemy_team_wins,
                 "enemy_team_losses": enemy_team_losses,
+                "avg_kills": round(sum_k / n, 1),
+                "avg_deaths": round(sum_d / n, 1),
+                "avg_assists": round(sum_a / n, 1),
+                "kda_ratio": round((sum_k + sum_a) / max(1, sum_d), 2),
+                "avg_perf_score": round(sum_score / n, 1),
+                "avg_damage": int(round(sum_dmg / dmg_games)) if dmg_games else 0,
+                "avg_cs_per_min": round(sum_cs_min / n, 1),
+                "mvp_ace_count": mvp_ace_count,
+                "feed_count": feed_count,
                 "matches": history_items,
             }
 
@@ -916,7 +1244,17 @@ class Database:
                     SUM(CASE WHEN mp.team_id != me.team_id AND me.win = 0 AND m.is_remake = 0 THEN 1 ELSE 0 END) AS enemy_team_losses,
                     MAX(m.game_creation) AS last_met_at,
                     MIN(m.game_creation) AS first_met_at,
-                    GROUP_CONCAT(mp.champion_name, ',') AS champ_list
+                    GROUP_CONCAT(mp.champion_name, ',') AS champ_list,
+                    AVG(mp.kills) AS avg_kills,
+                    AVG(mp.deaths) AS avg_deaths,
+                    AVG(mp.assists) AS avg_assists,
+                    SUM(mp.kills) AS sum_kills,
+                    SUM(mp.deaths) AS sum_deaths,
+                    SUM(mp.assists) AS sum_assists,
+                    AVG(mp.perf_score) AS avg_perf_score,
+                    AVG(CASE WHEN m.stats_enriched = 1 THEN mp.total_damage_dealt_to_champions ELSE NULL END) AS avg_damage,
+                    SUM(CASE WHEN m.is_remake = 0 AND mp.perf_tag IN ('mvp', 'ace') THEN 1 ELSE 0 END) AS mvp_ace_count,
+                    SUM(CASE WHEN m.is_remake = 0 AND mp.perf_tag = 'feed' THEN 1 ELSE 0 END) AS feed_count
                 FROM match_participants mp
                 JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
                 JOIN matches m ON m.match_id = mp.match_id
@@ -953,6 +1291,10 @@ class Database:
             wins = int(r["my_wins"] or 0)
             losses = int(r["my_losses"] or 0)
             win_rate = round((wins / (wins + losses)) * 100, 1) if (wins + losses) else 0.0
+            sum_k = int(r["sum_kills"] or 0)
+            sum_d = int(r["sum_deaths"] or 0)
+            sum_a = int(r["sum_assists"] or 0)
+            kda_ratio = round((sum_k + sum_a) / max(1, sum_d), 2)
 
             raw_champs = (r["champ_list"] or "").split(",") if r["champ_list"] else []
             top_champs = [name for name, _ in Counter(c for c in raw_champs if c).most_common(3)]
@@ -976,6 +1318,14 @@ class Database:
                     "first_met_at": int(r["first_met_at"]),
                     "last_met_at": int(r["last_met_at"]),
                     "top_champions": top_champs,
+                    "avg_kills": round(float(r["avg_kills"] or 0.0), 1),
+                    "avg_deaths": round(float(r["avg_deaths"] or 0.0), 1),
+                    "avg_assists": round(float(r["avg_assists"] or 0.0), 1),
+                    "kda_ratio": kda_ratio,
+                    "avg_perf_score": round(float(r["avg_perf_score"] or 0.0), 1),
+                    "avg_damage": int(round(float(r["avg_damage"]))) if r["avg_damage"] is not None else 0,
+                    "mvp_ace_count": int(r["mvp_ace_count"] or 0),
+                    "feed_count": int(r["feed_count"] or 0),
                 }
             )
 
@@ -986,6 +1336,10 @@ class Database:
             items.sort(key=lambda x: (x["win_rate"], x["total_games"]), reverse=True)
         elif sort_key == "winrate_asc":
             items.sort(key=lambda x: (x["win_rate"], -x["total_games"]))
+        elif sort_key == "player_score_desc":
+            items.sort(key=lambda x: (x["avg_perf_score"], x["kda_ratio"], x["total_games"]), reverse=True)
+        elif sort_key == "player_score_asc":
+            items.sort(key=lambda x: (x["avg_perf_score"], x["kda_ratio"], -x["total_games"]))
         elif sort_key == "name_asc":
             items.sort(key=lambda x: normalize_text(x["current_riot_id"]))
         else:
@@ -1128,3 +1482,171 @@ class Database:
                 (my_puuid,),
             ).fetchone()
             return int(row["oldest"]) if row and row["oldest"] else None
+
+    def get_full_match_scoreboard(
+        self,
+        match_id: str,
+        account_puuid: str | None = None,
+        focus_puuid: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Load complete 10-player post-game scoreboard with scores, shares, items, and encounter counts."""
+        with self._lock:
+            match_row = self._conn.execute(
+                "SELECT * FROM matches WHERE match_id = ?",
+                (match_id,),
+            ).fetchone()
+            if not match_row:
+                return None
+
+            raw_parts = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM match_participants WHERE match_id = ?",
+                    (match_id,),
+                ).fetchall()
+            ]
+            if not raw_parts:
+                return None
+
+            non_bot_puuids = [str(p["puuid"]) for p in raw_parts if not p.get("is_bot")]
+            current_ids: dict[str, str] = {}
+            if non_bot_puuids:
+                ph = ",".join("?" for _ in non_bot_puuids)
+                for pr in self._conn.execute(
+                    f"SELECT puuid, current_riot_id FROM players WHERE puuid IN ({ph})",
+                    non_bot_puuids,
+                ).fetchall():
+                    current_ids[str(pr["puuid"])] = str(pr["current_riot_id"])
+
+            enc_counts: dict[str, int] = {}
+            if account_puuid and non_bot_puuids:
+                ph = ",".join("?" for _ in non_bot_puuids)
+                for er in self._conn.execute(
+                    f"""
+                    SELECT mp.puuid, COUNT(*) AS cnt
+                    FROM match_participants mp
+                    JOIN match_participants me ON me.match_id = mp.match_id AND me.puuid = ?
+                    WHERE mp.puuid IN ({ph}) AND mp.is_bot = 0
+                    GROUP BY mp.puuid
+                    """,
+                    [account_puuid, *non_bot_puuids],
+                ).fetchall():
+                    enc_counts[str(er["puuid"])] = int(er["cnt"] or 0)
+
+        prev_map = self._previous_names_map(non_bot_puuids) if non_bot_puuids else {}
+        game_duration = int(match_row["game_duration"] or 0)
+        is_remake = bool(match_row["is_remake"])
+        stats_enriched = bool(match_row["stats_enriched"])
+
+        scores = compute_match_scores(
+            raw_parts,
+            game_duration=game_duration,
+            is_remake=is_remake,
+            stats_enriched=stats_enriched,
+        )
+
+        blue_players: list[dict[str, Any]] = []
+        red_players: list[dict[str, Any]] = []
+        blue_win = False
+        red_win = False
+
+        for p in raw_parts:
+            puuid = str(p["puuid"])
+            tid = int(p["team_id"] or 100)
+            win = bool(p["win"])
+            if tid == 100:
+                blue_win = win
+            else:
+                red_win = win
+
+            sc = scores.get(puuid, {})
+            try:
+                items_raw = json.loads(p.get("items_json") or "[]")
+                if not isinstance(items_raw, list):
+                    items_raw = []
+            except Exception:
+                items_raw = []
+            items = [int(x or 0) for x in (items_raw + [0] * 7)[:7]]
+
+            entry = {
+                "puuid": puuid,
+                "riot_id": current_ids.get(puuid) or str(p["riot_id"]),
+                "match_riot_id": str(p["riot_id"]),
+                "previous_names": prev_map.get(puuid, []),
+                "team_id": tid,
+                "champion_id": int(p["champion_id"] or 0),
+                "champion_name": str(p["champion_name"] or "Unknown"),
+                "champ_level": int(p.get("champ_level") or 0),
+                "team_position": str(p.get("team_position") or ""),
+                "role_label": sc.get("role_label", ""),
+                "kills": int(p["kills"] or 0),
+                "deaths": int(p["deaths"] or 0),
+                "assists": int(p["assists"] or 0),
+                "cs": int(p.get("cs") or 0),
+                "cs_per_min": sc.get("cs_per_min", 0.0),
+                "total_damage_dealt_to_champions": int(p.get("total_damage_dealt_to_champions") or 0),
+                "total_damage_taken": int(p.get("total_damage_taken") or 0),
+                "gold_earned": int(p.get("gold_earned") or 0),
+                "vision_score": int(p.get("vision_score") or 0),
+                "items": items,
+                "multikill_max": int(p.get("multikill_max") or 0),
+                "win": win,
+                "is_bot": bool(p.get("is_bot")),
+                "is_me": bool(account_puuid and puuid == account_puuid),
+                "is_focused": bool(focus_puuid and puuid == focus_puuid),
+                "encounter_count": enc_counts.get(puuid, 0),
+                "kda_ratio": sc.get("kda_ratio", 0.0),
+                "is_perfect_kda": sc.get("is_perfect_kda", False),
+                "kp_pct": sc.get("kp_pct", 0.0),
+                "damage_share_pct": sc.get("damage_share_pct", 0.0),
+                "damage_pct_of_max": sc.get("damage_pct_of_max", 0.0),
+                "gold_share_pct": sc.get("gold_share_pct", 0.0),
+                "perf_score": sc.get("perf_score", 5.0),
+                "perf_rank": sc.get("perf_rank", 0),
+                "perf_tag": sc.get("perf_tag", "normal"),
+                "perf_label": sc.get("perf_label", ""),
+            }
+
+            if tid == 100:
+                blue_players.append(entry)
+            else:
+                red_players.append(entry)
+
+        sort_role = lambda x: (get_role_sort_key(x["team_position"]), -x["perf_score"])
+        blue_players.sort(key=sort_role)
+        red_players.sort(key=sort_role)
+
+        def _team_summary(players: list[dict[str, Any]], team_id: int, win: bool) -> dict[str, Any]:
+            return {
+                "team_id": team_id,
+                "team_label": "Mavi Takım" if team_id == 100 else "Kırmızı Takım",
+                "win": win,
+                "total_kills": sum(p["kills"] for p in players),
+                "total_deaths": sum(p["deaths"] for p in players),
+                "total_assists": sum(p["assists"] for p in players),
+                "total_damage": sum(p["total_damage_dealt_to_champions"] for p in players),
+                "total_gold": sum(p["gold_earned"] for p in players),
+                "players": players,
+            }
+
+        account_win = None
+        if account_puuid:
+            acc_p = next((p for p in raw_parts if str(p["puuid"]) == account_puuid), None)
+            if acc_p is not None:
+                account_win = bool(acc_p["win"])
+
+        return {
+            "match_id": str(match_row["match_id"]),
+            "game_creation": int(match_row["game_creation"] or 0),
+            "game_duration": game_duration,
+            "queue_id": int(match_row["queue_id"] or 0),
+            "queue_label": get_queue_label(int(match_row["queue_id"] or 0)),
+            "game_mode": str(match_row["game_mode"] or ""),
+            "is_remake": is_remake,
+            "stats_enriched": stats_enriched,
+            "account_puuid": account_puuid,
+            "account_win": account_win,
+            "focus_puuid": focus_puuid,
+            "blue_team": _team_summary(blue_players, 100, blue_win),
+            "red_team": _team_summary(red_players, 200, red_win),
+        }

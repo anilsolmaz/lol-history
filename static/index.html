@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261223v2" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261223v3" />
 </head>
 <body>
   <header class="topbar" id="topbar">
@@ -179,6 +179,8 @@
           <select id="sortSelect" class="control-select" aria-label="Sıralama">
             <option value="games_desc">En Çok Karşılaşma</option>
             <option value="recent_desc">Son Karşılaşma</option>
+            <option value="player_score_desc">Oyuncu Skoru (En Yüksek)</option>
+            <option value="player_score_asc">Oyuncu Skoru (En Düşük / Feed)</option>
             <option value="winrate_desc">Kazanma Oranı (Yüksek)</option>
             <option value="winrate_asc">Kazanma Oranı (Düşük)</option>
             <option value="name_asc">Alfabetik (A-Z)</option>
@@ -208,6 +210,7 @@
             <tr>
               <th class="col-player">Oyuncu (Riot ID / Eski Nick)</th>
               <th class="col-num">Karşılaşma</th>
+              <th class="col-score">Oyuncu Skoru</th>
               <th class="col-record">Skorum (G - M)</th>
               <th class="col-split">Aynı / Rakip</th>
               <th class="col-champs">Oynadığı Şampiyonlar</th>
@@ -217,7 +220,7 @@
           </thead>
           <tbody id="encountersBody">
             <tr>
-              <td colspan="7" class="table-empty">Veriler yükleniyor…</td>
+              <td colspan="8" class="table-empty">Veriler yükleniyor…</td>
             </tr>
           </tbody>
         </table>
@@ -395,9 +398,28 @@
     </div>
   </div>
 
+  <!-- Full 10-Player Match Scoreboard Modal -->
+  <div class="modal-backdrop hidden" id="matchDetailModal" role="dialog" aria-modal="true" aria-labelledby="matchDetailTitle">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="matchDetailTitle">Maç Detayı</h3>
+          <div class="scoreboard-meta-bar" id="matchDetailMeta">Yükleniyor…</div>
+        </div>
+        <button type="button" class="modal-close" id="closeMatchDetailModal" aria-label="Kapat">&times;</button>
+      </div>
+      <div id="matchDetailBody" class="scoreboard-container">
+        <div class="state-panel loading-state">
+          <span class="mini-spinner" aria-hidden="true"></span>
+          <span>10 oyuncu skorbordu yükleniyor…</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast container -->
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261223v2"></script>
+  <script src="/static/app.js?v=20261223v3"></script>
 </body>
 </html>

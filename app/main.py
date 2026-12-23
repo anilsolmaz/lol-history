@@ -303,6 +303,21 @@ def create_app(
             r["my_champion_icon"] = ci["icon_url"]
         return {"items": rows}
 
+    @app.get("/api/matches/{match_id}")
+    async def match_scoreboard(
+        match_id: str,
+        account_puuid: str | None = Query(default=None),
+        focus_puuid: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        scoreboard = await sync_service.get_match_scoreboard(
+            match_id,
+            account_puuid=account_puuid,
+            focus_puuid=focus_puuid,
+        )
+        if not scoreboard:
+            raise HTTPException(status_code=404, detail="Maç kaydı veritabanında bulunamadı.")
+        return scoreboard
+
     @app.get("/api/sync/status")
     async def sync_status(puuid: str | None = Query(default=None)) -> dict[str, Any]:
         return {
