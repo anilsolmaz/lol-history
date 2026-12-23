@@ -1924,3 +1924,9 @@ tr.expanded .chevron {
   background: #0b0f14; border: 1px solid #b8975a; border-radius: 7px;
   pointer-events: none;
 }
+
+/* Match rows tinted by MY result (remake stays neutral) */
+.history-row-clickable.row-win > td { background: rgba(74, 222, 128, 0.09); }
+.history-row-clickable.row-loss > td { background: rgba(244, 114, 182, 0.10); }
+.history-row-clickable.row-win:hover > td { background: rgba(74, 222, 128, 0.16); }
+.history-row-clickable.row-loss:hover > td { background: rgba(244, 114, 182, 0.17); }

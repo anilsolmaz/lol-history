@@ -538,7 +538,7 @@
         : '';
       const tagBadge = renderPerfTagBadge(m.their_perf_tag, m.their_perf_label);
       return `
-        <tr class="history-row-clickable" data-match-id="${esc(m.match_id)}" data-focus-puuid="${esc(focusPuuid)}" title="10 oyuncu skor tablosunu aç">
+        <tr class="history-row-clickable ${m.is_remake ? 'row-remake' : m.my_win ? 'row-win' : 'row-loss'}" data-match-id="${esc(m.match_id)}" data-focus-puuid="${esc(focusPuuid)}" title="10 oyuncu skor tablosunu aç">
           <td class="mono">${esc(formatDateTime(m.game_creation))}</td>
           <td class="mono">${esc(formatDuration(m.game_duration))}</td>
           <td>${esc(m.queue_label)}</td>
@@ -961,7 +961,7 @@
           <td>
             <div class="record-block">
               <span class="mono" style="font-weight:600;color:${wrColor}">${p.my_wins}G - ${p.my_losses}M</span>
-              <span class="record-wr mono">%${p.win_rate}</span>
+              <span class="record-wr mono">%${p.win_rate}${p.remakes ? ` · ${p.remakes} remake` : ''}</span>
             </div>
           </td>
           <td>
