@@ -1,0 +1,25 @@
+services:
+  lol-history:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lol-history
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8085}:8000"
+    env_file:
+      - .env
+    environment:
+      - DB_PATH=/app/data/lol_history.db
+      - HOST=0.0.0.0
+      - PORT=8000
+    volumes:
+      - ./data:/app/data
+      # Mounted rw so updating RIOT_API_KEY via the web UI persists to host .env
+      - ./.env:/app/.env
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
