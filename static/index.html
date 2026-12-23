@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261223v4" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261223v5" />
 </head>
 <body>
   <header class="topbar" id="topbar">
@@ -170,7 +170,9 @@
         <div class="select-group">
           <select id="queueFilterSelect" class="control-select" aria-label="Oyun modu filtresi">
             <option value="all">Tüm Modlar</option>
-            <option value="ranked">Ranked (Solo/Flex)</option>
+            <option value="ranked">Ranked (Solo + Flex)</option>
+            <option value="ranked_solo">Ranked Solo/Duo</option>
+            <option value="ranked_flex">Ranked Flex</option>
             <option value="normal">Normal / Swiftplay</option>
             <option value="aram">ARAM</option>
             <option value="other">Diğer Modlar</option>
@@ -420,6 +422,6 @@
   <!-- Toast container -->
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261223v4"></script>
+  <script src="/static/app.js?v=20261223v5"></script>
 </body>
 </html>

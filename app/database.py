@@ -1191,8 +1191,8 @@ class Database:
         params: list[Any] = [my_puuid, my_puuid]
 
         q_group = (queue_filter or "all").strip().lower()
-        if q_group == "ranked":
-            ids = sorted(QUEUE_GROUPS["ranked"])
+        if q_group in ("ranked", "ranked_solo", "ranked_flex"):
+            ids = sorted(QUEUE_GROUPS[q_group])
             where_parts.append(f"m.queue_id IN ({','.join('?' for _ in ids)})")
             params.extend(ids)
         elif q_group == "normal":

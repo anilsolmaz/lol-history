@@ -52,6 +52,8 @@ QUEUE_NAMES: dict[int, str] = {
 
 QUEUE_GROUPS: dict[str, set[int]] = {
     "ranked": {420, 440},
+    "ranked_solo": {420},
+    "ranked_flex": {440},
     "normal": {400, 430, 480, 490},
     "aram": {450, 720, 2400},
 }
