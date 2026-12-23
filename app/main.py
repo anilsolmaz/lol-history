@@ -268,7 +268,10 @@ def create_app(
         )
         for item in data["items"]:
             item["top_champions_meta"] = [
-                ddragon.by_name(name) for name in item.get("top_champions", [])
+                {**ddragon.by_name(name), "count": cnt}
+                for name, cnt in zip(
+                    item.get("top_champions", []), item.get("top_champions_counts", [])
+                )
             ]
         return data
 

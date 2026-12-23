@@ -1297,7 +1297,8 @@ class Database:
             kda_ratio = round((sum_k + sum_a) / max(1, sum_d), 2)
 
             raw_champs = (r["champ_list"] or "").split(",") if r["champ_list"] else []
-            top_champs = [name for name, _ in Counter(c for c in raw_champs if c).most_common(3)]
+            champ_counts = Counter(c for c in raw_champs if c).most_common(3)
+            top_champs = [name for name, _ in champ_counts]
 
             items.append(
                 {
@@ -1318,6 +1319,7 @@ class Database:
                     "first_met_at": int(r["first_met_at"]),
                     "last_met_at": int(r["last_met_at"]),
                     "top_champions": top_champs,
+                    "top_champions_counts": [n for _, n in champ_counts],
                     "avg_kills": round(float(r["avg_kills"] or 0.0), 1),
                     "avg_deaths": round(float(r["avg_deaths"] or 0.0), 1),
                     "avg_assists": round(float(r["avg_assists"] or 0.0), 1),

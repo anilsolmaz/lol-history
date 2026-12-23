@@ -1914,3 +1914,13 @@ tr.expanded .chevron {
     grid-template-columns: 28px minmax(0, 1fr) auto;
   }
 }
+
+.champ-chip { position: relative; display: inline-block; line-height: 0; }
+.champ-count {
+  position: absolute; top: -5px; right: -5px;
+  min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center;
+  font: 700 9px/1 ui-monospace, monospace; color: #e8c987;
+  background: #0b0f14; border: 1px solid #b8975a; border-radius: 7px;
+  pointer-events: none;
+}

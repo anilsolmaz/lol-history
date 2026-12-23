@@ -919,7 +919,7 @@
         ? `<span class="badge badge-nick">Nick Değiştirdi</span>`
         : '';
       const champsHtml = (p.top_champions_meta || []).map((c) =>
-        `<img src="${esc(c.icon_url)}" alt="${esc(c.name)}" title="${esc(c.name)}" loading="lazy" />`
+        `<span class="champ-chip" title="${esc(c.name)}${c.count > 1 ? ` · ${c.count} kez` : ''}"><img src="${esc(c.icon_url)}" alt="${esc(c.name)}" loading="lazy" />${c.count > 1 ? `<span class="champ-count">${c.count}</span>` : ''}</span>`
       ).join('');
       const wrColor = p.win_rate >= 55 ? 'var(--win)' : p.win_rate <= 45 ? 'var(--loss)' : 'var(--text)';
       const avgScore = Number(p.avg_perf_score ?? 0);
