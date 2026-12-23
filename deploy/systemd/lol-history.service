@@ -1,20 +1,15 @@
 [Unit]
-Description=LoL History Tracker (FastAPI + SQLite WAL)
+Description=LoL History Tracker FastAPI Application
 After=network.target
 
 [Service]
 Type=simple
 User=ubuntu
-Group=ubuntu
-WorkingDirectory=/opt/lol-history
-EnvironmentFile=/opt/lol-history/.env
-ExecStart=/opt/lol-history/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8085
+WorkingDirectory=/var/www/lolhistory.anilsolmaz.com
+EnvironmentFile=/var/www/lolhistory.anilsolmaz.com/.env
+ExecStart=/var/www/lolhistory.anilsolmaz.com/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8085
 Restart=always
 RestartSec=5
-
-# Basic hardening
-NoNewPrivileges=true
-PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
