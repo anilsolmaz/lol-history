@@ -718,6 +718,12 @@
 
     if (!data.is_preview) {
       startLiveClock(data.game_length);
+      // Auto-start the last-10-games analysis once per live game.
+      const gameKey = data.account_puuid + ":" + data.game_id;
+      if (state.autoAnalyzedGame !== gameKey) {
+        state.autoAnalyzedGame = gameKey;
+        startLobbyAnalysis(data);
+      }
     }
   }
 
