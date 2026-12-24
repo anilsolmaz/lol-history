@@ -24,6 +24,7 @@ from app.constants import PLATFORM_TO_REGION, get_region_for_platform
 from app.database import Database
 from app.ddragon import DDragonCache
 from app.riot_client import RiotApiClient, RiotApiError, RiotApiKeyExpiredError, RiotNotFoundError
+from app.lobby_analysis import LobbyAnalyzer
 from app.sync_service import SyncService
 
 logging.basicConfig(
@@ -63,6 +64,7 @@ def create_app(
     )
     ddragon = ddragon_override or DDragonCache()
     sync_service = SyncService(settings, db, riot, ddragon)
+    lobby_analyzer = LobbyAnalyzer(riot, ddragon)
     should_auto_sync = settings.auto_backfill_on_startup if auto_start_sync is None else auto_start_sync
 
     @asynccontextmanager
@@ -335,6 +337,27 @@ def create_app(
         match_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
         return await sync_service.preview_lobby_from_match(puuid=puuid, match_id=match_id)
+
+    @app.post("/api/live/analysis")
+    async def start_lobby_analysis(
+        puuid: str | None = Query(default=None),
+        preview: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        acct = sync_service.resolve_account(puuid)
+        key = acct["puuid"] if acct else sync_service.my_puuid
+        cached = sync_service._live_cache.get(key) if key else None
+        lobby = sync_service._preview_cache.get(key) if preview else (cached[1] if cached else None)
+        if not lobby or not lobby.get("in_game"):
+            raise HTTPException(status_code=409, detail="Aktif lobi bulunamadı; önce lobiyi kontrol edin.")
+        platform = acct["platform"] if acct else settings.riot_platform
+        return lobby_analyzer.start(lobby, platform)
+
+    @app.get("/api/live/analysis/{job_id}")
+    async def get_lobby_analysis(job_id: str) -> dict[str, Any]:
+        job = lobby_analyzer.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Analiz bulunamadı.")
+        return job
 
     @app.get("/api/encounters")
     async def list_encounters(

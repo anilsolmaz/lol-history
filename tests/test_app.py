@@ -1015,3 +1015,27 @@ def test_migrate_match_participants_disambiguates_arena_duplicates() -> None:
         "old-jitanx": "new-jitanx",
     }
 
+
+
+def test_lobby_analysis_summary_and_endpoint_guard(tmp_path: Path) -> None:
+    from app.lobby_analysis import extract_game, summarize_games
+
+    def match(i: int, win: bool, deaths: int) -> dict[str, Any]:
+        me = {"puuid": "P", "teamId": 100, "win": win, "kills": 10, "deaths": deaths, "assists": 5,
+              "championId": 266, "championName": "Aatrox", "teamPosition": "TOP",
+              "totalMinionsKilled": 200, "neutralMinionsKilled": 0, "visionScore": 20,
+              "totalDamageDealtToChampions": 30000, "goldEarned": 12000}
+        mate = {"puuid": "Q", "teamId": 100, "kills": 2, "deaths": 2, "assists": 2,
+                "totalDamageDealtToChampions": 10000}
+        return {"metadata": {"matchId": f"NA1_{i}"},
+                "info": {"gameDuration": 1800, "queueId": 420, "gameMode": "CLASSIC",
+                         "gameCreation": 1000 + i, "participants": [me, mate]}}
+
+    games = [extract_game(match(i, True, 2), "P") for i in range(5)]
+    assert all(games)
+    sm = summarize_games(games, "Aatrox", 266)
+    assert sm["valid_games"] == 5 and sm["winrate"] == 100 and sm["streak"] == 5
+    kinds = {t["label"] for t in sm["traits"]}
+    assert any("galibiyet serisi" in k for k in kinds)
+    assert any("ana şampiyonu" in k for k in kinds)
+    assert extract_game(match(1, True, 1), "nobody") is None

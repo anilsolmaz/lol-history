@@ -62,6 +62,7 @@ class SyncService:
 
         self._statuses: dict[str, dict[str, Any]] = {}
         self._live_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._preview_cache: dict[str, dict[str, Any]] = {}
 
         self.my_puuid: str = settings.riot_puuid or (db.get_setting("my_puuid") or "")
         self.my_game_name: str = db.get_setting("my_game_name") or settings.riot_game_name
@@ -1073,7 +1074,7 @@ class SyncService:
             for p in participants
         ]
 
-        return self._build_lobby_response(
+        payload = self._build_lobby_response(
             target_puuid=target_puuid,
             game_id=match["match_id"],
             queue_id=int(match["queue_id"]),
@@ -1086,3 +1087,5 @@ class SyncService:
             preview_match_creation=int(match["game_creation"]),
             preview_match_result=bool(match["my_win"]),
         )
+        self._preview_cache[target_puuid] = payload
+        return payload

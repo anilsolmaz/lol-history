@@ -688,7 +688,10 @@
           ${clockHtml}
           <span class="mono" style="font-size:11.5px;color:var(--text-dim)">#${esc(data.game_id)}</span>
         </div>
-        ${summaryBadge}
+        <div class="live-bar-actions">
+          ${summaryBadge}
+          <button type="button" class="btn btn-secondary btn-sm" id="analyzeLobbyBtn">Son 10 Oyunu Analiz Et</button>
+        </div>
       </div>
       ${alertCardsHtml}
       <div class="teams-grid">
@@ -709,9 +712,143 @@
       </div>
     `;
 
+    state.lastLobby = data;
+    const analyzeBtn = document.getElementById('analyzeLobbyBtn');
+    if (analyzeBtn) analyzeBtn.addEventListener('click', () => startLobbyAnalysis(data));
+
     if (!data.is_preview) {
       startLiveClock(data.game_length);
     }
+  }
+
+  /* -------------------- Lobby "last 10 games" analysis -------------------- */
+  function analysisPlayerRow(p) {
+    const labels = { pending: 'Sırada', loading: 'Çekiliyor…', done: 'Hazır', error: 'Hata', skipped: 'Bot' };
+    const cls = p.status === 'done' ? 'ok' : p.status === 'error' ? 'err' : p.status === 'loading' ? 'busy' : '';
+    return `
+      <div class="analysis-prog-row ${cls}">
+        ${p.champion_icon ? `<img class="champ-icon-sm" src="${esc(p.champion_icon)}" alt="" />` : ''}
+        <span class="analysis-prog-name">${esc(p.riot_id)}</span>
+        <span class="analysis-prog-state">${p.status === 'loading' ? '<span class="mini-spinner" aria-hidden="true"></span>' : ''}${labels[p.status] || p.status}</span>
+      </div>`;
+  }
+
+  function renderAnalysisProgress(job) {
+    const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
+    els.liveContainer.innerHTML = `
+      <div class="analysis-panel">
+        <div class="analysis-head">
+          <div>
+            <h2 class="analysis-title">Lobi analiz ediliyor…</h2>
+            <p class="section-subtitle">Her oyuncunun son 10 maçı çekiliyor. Rate limit nedeniyle 1-2 dakika sürebilir; bitince sonuç ekranı açılacak.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="cancelAnalysisBtn">İptal / Lobiye Dön</button>
+        </div>
+        <div class="analysis-bar"><div class="analysis-bar-fill" style="width:${pct}%"></div></div>
+        <div class="mono analysis-bar-label">${job.done}/${job.total} oyuncu · %${pct}</div>
+        <div class="analysis-prog-list">${job.players.map(analysisPlayerRow).join('')}</div>
+      </div>`;
+    document.getElementById('cancelAnalysisBtn')?.addEventListener('click', backToLobby);
+  }
+
+  function backToLobby() {
+    state.analysisToken = (state.analysisToken || 0) + 1;
+    if (state.lastLobby) renderActiveLobby(state.lastLobby);
+  }
+
+  async function startLobbyAnalysis(lobby) {
+    stopLiveClock();
+    const token = (state.analysisToken = (state.analysisToken || 0) + 1);
+    const seq = state.switchSeq;
+    try {
+      let job = await apiFetch(appendPuuidParam('/api/live/analysis' + (lobby.is_preview ? '?preview=true' : '')), { method: 'POST' });
+      while (true) {
+        if (token !== state.analysisToken || seq !== state.switchSeq) return;
+        if (job.status === 'running') {
+          renderAnalysisProgress(job);
+          await new Promise((r) => setTimeout(r, 1500));
+          if (token !== state.analysisToken || seq !== state.switchSeq) return;
+          job = await apiFetch(`/api/live/analysis/${encodeURIComponent(job.job_id)}`);
+          continue;
+        }
+        break;
+      }
+      if (job.status === 'error' && !job.players.some((p) => p.status === 'done')) {
+        els.liveContainer.innerHTML = `<div class="state-panel" style="color:#f4a4a4">Analiz başarısız: ${esc(job.error || 'bilinmeyen hata')}</div>
+          <button type="button" class="btn btn-ghost btn-sm" id="analysisBackBtn">Lobiye Dön</button>`;
+        document.getElementById('analysisBackBtn')?.addEventListener('click', backToLobby);
+        return;
+      }
+      renderAnalysisResults(job);
+    } catch (err) {
+      if (token === state.analysisToken) {
+        showToast(`Analiz başlatılamadı: ${err.message}`);
+        backToLobby();
+      }
+    }
+  }
+
+  function analysisPlayerCard(p) {
+    const sm = p.summary;
+    const head = `
+      <div class="acard-head">
+        ${p.champion_icon ? `<img class="champ-icon-sm" src="${esc(p.champion_icon)}" alt="${esc(p.champion_name)}" />` : ''}
+        <div class="acard-names">
+          <strong>${esc(p.riot_id)}${p.is_me ? ' <span class="badge badge-me">Sen</span>' : ''}</strong>
+          <span>${esc(p.champion_name)}</span>
+        </div>
+      </div>`;
+    if (p.status === 'skipped') {
+      return `<article class="acard">${head}<div class="acard-empty">Bot — analiz yok</div></article>`;
+    }
+    if (p.status !== 'done' || !sm || !sm.valid_games) {
+      const msg = p.status === 'error' ? `Veri alınamadı (${esc(p.error || 'hata')})` : 'Yeterli maç verisi yok';
+      return `<article class="acard">${head}<div class="acard-empty">${msg}</div></article>`;
+    }
+    const wrCls = sm.winrate >= 55 ? 'good' : sm.winrate <= 45 ? 'bad' : '';
+    const recent = (sm.recent || []).map((g) => {
+      const c = g.remake ? 'rm' : g.win ? 'w' : 'l';
+      const t = `${g.champion} ${g.k}/${g.d}/${g.a}${g.remake ? ' (remake)' : ''}`;
+      return `<span class="rdot ${c}" title="${esc(t)}"></span>`;
+    }).join('');
+    const traits = (sm.traits || []).map((t) => `<span class="trait ${esc(t.kind)}">${esc(t.label)}</span>`).join('')
+      || '<span class="trait info">Dikkat çeken bir özellik yok</span>';
+    return `
+      <article class="acard">
+        ${head}
+        <div class="acard-recent"><div class="rdots">${recent}</div><span class="mono acard-wr ${wrCls}">${sm.wins}G-${sm.losses}M · %${sm.winrate}</span></div>
+        <div class="acard-stats">
+          <div><span>KDA</span><strong>${sm.kda}</strong><em>${sm.avg_kills}/${sm.avg_deaths}/${sm.avg_assists}</em></div>
+          <div><span>CS/dk</span><strong>${sm.cs_per_min}</strong></div>
+          <div><span>Hasar</span><strong>%${sm.damage_share}</strong></div>
+          <div><span>Katılım</span><strong>%${sm.kill_participation}</strong></div>
+          <div><span>Vizyon/dk</span><strong>${sm.vision_per_min}</strong></div>
+          <div><span>Altın/dk</span><strong>${sm.gold_per_min}</strong></div>
+        </div>
+        <div class="acard-champs">${(sm.top_champions || []).map((c) => `${esc(c.name)} ×${c.games}`).join(' · ')}${(sm.roles || []).length ? ` <span class="acard-roles">| ${(sm.roles || []).map((r) => `${esc(r.role)} ×${r.games}`).join(' · ')}</span>` : ''}</div>
+        <div class="acard-traits">${traits}</div>
+      </article>`;
+  }
+
+  function renderAnalysisResults(job) {
+    const blue = job.players.filter((p) => p.team_id === 100);
+    const red = job.players.filter((p) => p.team_id !== 100);
+    const failed = job.players.filter((p) => p.status === 'error').length;
+    els.liveContainer.innerHTML = `
+      <div class="analysis-panel">
+        <div class="analysis-head">
+          <div>
+            <h2 class="analysis-title">Lobi Analizi — Son 10 Maç</h2>
+            <p class="section-subtitle">${esc(job.queue_label || '')} · #${esc(job.game_id)}${failed ? ` · ${failed} oyuncu için veri alınamadı` : ''}</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="analysisBackBtn">Lobiye Dön</button>
+        </div>
+        <div class="analysis-teams">
+          <div class="analysis-team blue"><div class="team-panel-header"><span>Mavi Takım</span></div>${blue.map(analysisPlayerCard).join('')}</div>
+          <div class="analysis-team red"><div class="team-panel-header"><span>Kırmızı Takım</span></div>${red.map(analysisPlayerCard).join('')}</div>
+        </div>
+      </div>`;
+    document.getElementById('analysisBackBtn')?.addEventListener('click', backToLobby);
   }
 
   function renderIdleLobby(data) {
