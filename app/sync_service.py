@@ -909,6 +909,7 @@ class SyncService:
                 "champion_id": champ_id,
                 "champion_name": champ_info["name"],
                 "champion_icon": champ_info["icon_url"],
+                "champion_loading": champ_info.get("loading_url", ""),
                 "is_me": is_me,
                 "is_bot": is_bot,
                 "is_recognized": hist is not None,

@@ -13,6 +13,7 @@ FALLBACK_VERSION = "16.24.1"
 DDRAGON_VERSIONS_URL = "https://ddragon.leagueoflegends.com/api/versions.json"
 DDRAGON_CHAMPION_URL = "https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion.json"
 DDRAGON_ICON_URL = "https://ddragon.leagueoflegends.com/cdn/{version}/img/champion/{champ_id}.png"
+DDRAGON_LOADING_URL = "https://ddragon.leagueoflegends.com/cdn/img/champion/loading/{champ_id}_0.jpg"
 
 # Riot Match-v5 occasionally uses legacy casing like "FiddleSticks".
 KNOWN_ID_FIXES = {
@@ -54,6 +55,7 @@ class DDragonCache:
                         "key": numeric_key,
                         "name": info.get("name", champ_id),
                         "icon_url": DDRAGON_ICON_URL.format(version=self.version, champ_id=champ_id),
+                        "loading_url": DDRAGON_LOADING_URL.format(champ_id=champ_id),
                     }
                     by_key[numeric_key] = entry
                     by_id_lower[champ_id.lower()] = entry
@@ -79,6 +81,7 @@ class DDragonCache:
             "key": int(champion_id or 0),
             "name": f"Champion {champion_id}" if champion_id else "Bilinmiyor",
             "icon_url": "",
+            "loading_url": "",
         }
 
     def by_name(self, champion_name: str | None, champion_id: int | None = None) -> dict[str, Any]:
@@ -98,6 +101,7 @@ class DDragonCache:
             "key": int(champion_id or 0),
             "name": canonical,
             "icon_url": DDRAGON_ICON_URL.format(version=self.version, champ_id=canonical),
+            "loading_url": DDRAGON_LOADING_URL.format(champ_id=canonical),
         }
 
     def icon_url(self, champion_id: int | None = None, champion_name: str | None = None) -> str:

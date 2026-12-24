@@ -11,10 +11,11 @@ import logging
 import time
 import uuid
 from collections import Counter
-from typing import Any
+from typing import Any, Callable
 
 from app.constants import get_region_for_platform
 from app.riot_client import RiotApiError, RiotApiKeyExpiredError
+from app.scoring import compute_match_scores
 
 logger = logging.getLogger("lol-history.analysis")
 
@@ -57,6 +58,8 @@ def extract_game(match: dict[str, Any], puuid: str, ddragon: Any = None) -> dict
     champ_id = int(me.get("championId") or 0)
     raw_champ = me.get("championName") or ""
     champ_name = ddragon.by_id(champ_id, raw_champ)["name"] if ddragon is not None else raw_champ
+    scores = compute_match_scores(parts, duration, remake, stats_enriched=True)
+    sc = scores.get(puuid) or {}
     return {
         "match_id": (match.get("metadata") or {}).get("matchId"),
         "queue_id": int(info.get("queueId") or 0),
@@ -79,15 +82,18 @@ def extract_game(match: dict[str, Any], puuid: str, ddragon: Any = None) -> dict
         "first_blood": bool(me.get("firstBloodKill")),
         "multikill_penta": int(me.get("pentaKills") or 0),
         "multikill_quadra": int(me.get("quadraKills") or 0),
+        "perf_score": float(sc.get("perf_score") or 5.0),
+        "perf_tag": str(sc.get("perf_tag") or "normal"),
+        "perf_rank": int(sc.get("perf_rank") or 0),
     }
 
 
 def summarize_games(games: list[dict[str, Any]], current_champion: str, current_champion_id: int) -> dict[str, Any]:
-    """Aggregate per-game rows (newest first) into stats and notable-trait tags."""
+    """Aggregate per-game rows (newest first) into stats and concise Blitz/OP.GG-style tags."""
     played = [g for g in games if not g["remake"]]
     n = len(played)
     if n == 0:
-        return {"games": len(games), "valid_games": 0, "traits": [], "recent": []}
+        return {"games": len(games), "valid_games": 0, "avg_score": 0.0, "traits": [], "recent": []}
 
     wins = sum(1 for g in played if g["win"])
     kills = sum(g["kills"] for g in played)
@@ -95,6 +101,11 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
     assists = sum(g["assists"] for g in played)
     kda = (kills + assists) / max(deaths, 1)
     avg = lambda key: round(sum(g[key] for g in played) / n, 2)
+
+    avg_score = round(sum(float(g.get("perf_score") or 5.0) for g in played) / n, 1)
+    mvp_count = sum(1 for g in played if g.get("perf_tag") == "mvp")
+    ace_count = sum(1 for g in played if g.get("perf_tag") == "ace")
+    feed_count = sum(1 for g in played if g.get("perf_tag") == "feed")
 
     streak_type = played[0]["win"]
     streak = 0
@@ -106,11 +117,13 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
 
     champs = Counter(g["champion_name"] for g in played if g["champion_name"])
     roles = Counter(g["role"] for g in played if g["role"])
+    main_role = ROLE_LABELS.get(roles.most_common(1)[0][0], "") if roles else ""
     cur_games = sum(1 for g in played if g["champion_id"] == current_champion_id or g["champion_name"] == current_champion)
     cur_wins = sum(
         1 for g in played
         if (g["champion_id"] == current_champion_id or g["champion_name"] == current_champion) and g["win"]
     )
+    champ_wr = round(cur_wins / cur_games * 100) if cur_games > 0 else None
     top_champ, top_champ_n = (champs.most_common(1)[0] if champs else ("", 0))
     summoners_rift = [g for g in played if g["game_mode"] in ("CLASSIC", None) or g["queue_id"] in (400, 420, 430, 440, 490, 480)]
     cs_games = [g for g in summoners_rift if g["role"] != "UTILITY"] or []
@@ -123,66 +136,63 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
     avg_kp = avg("kill_participation")
     avg_vision = avg("vision_per_min")
     avg_duration_min = round(sum(g["duration"] for g in played) / n / 60, 1)
-    last3 = played[:3]
 
     traits: list[dict[str, str]] = []
 
-    def add(kind: str, label: str) -> None:
-        traits.append({"kind": kind, "label": label})  # kind: good | bad | info
+    def add(kind: str, label: str, detail: str = "") -> None:
+        traits.append({"kind": kind, "label": label, "detail": detail or label})
 
-    if n >= 4 and wins / n >= 0.7:
-        add("good", f"Formda: {wins}G-{n - wins}M")
-    elif n >= 4 and wins / n <= 0.3:
-        add("bad", f"Kötü form: {wins}G-{n - wins}M")
     if streak >= 3:
-        add("good" if streak_type else "bad", f"{streak} maçlık {'galibiyet' if streak_type else 'mağlubiyet'} serisi")
+        add(
+            "good" if streak_type else "bad",
+            f"{streak}{'G' if streak_type else 'M'} Seri",
+            f"Son {streak} maçtır üst üste {'kazanıyor' if streak_type else 'kaybediyor'}",
+        )
+    if n >= 4 and wins / n >= 0.7:
+        add("good", f"Formda {wins}G-{n - wins}M", f"Son {n} maçta %{round(wins / n * 100)} kazanma oranı")
+    elif n >= 4 and wins / n <= 0.3:
+        add("bad", f"Soğuk {wins}G-{n - wins}M", f"Son {n} maçta %{round(wins / n * 100)} kazanma oranı")
     if cur_games == 0:
-        add("bad", f"{current_champion or 'Bu şampiyon'} son {n} maçta hiç oynanmamış")
+        add("bad", "İlk Kez Şamp.", f"{current_champion or 'Bu şampiyon'} son {n} maçta hiç oynanmamış")
     elif cur_games >= 5:
-        add("good", f"{current_champion} ana şampiyonu: {cur_games}/{n} maç, {cur_wins}G")
+        add("good", f"Ana Şamp. {cur_games}/{n}", f"{current_champion}: son {n} maçta {cur_games} oyun, {cur_wins}G")
     elif cur_games >= 3:
-        add("info", f"{current_champion}: {cur_games}/{n} maç, {cur_wins}G")
+        add("info", f"{current_champion} {cur_games}/{n}", f"{current_champion}: son {n} maçta {cur_games} oyun, {cur_wins}G")
     top_champ_ids = {g["champion_id"] for g in played if g["champion_name"] == top_champ and g["champion_id"]}
     is_same_as_current = (
         top_champ == current_champion
         or (bool(current_champion_id) and current_champion_id in top_champ_ids)
     )
     if top_champ_n >= 6 and not is_same_as_current:
-        add("info", f"One-trick eğilimi: {top_champ} ({top_champ_n}/{n})")
-    if kda >= 4:
-        add("good", f"Yüksek KDA {kda:.1f}")
-    elif kda < 1.8 and n >= 4:
-        add("bad", f"Düşük KDA {kda:.1f}")
+        add("info", f"OTP: {top_champ}", f"Son {n} maçta {top_champ_n} kez {top_champ} oynamış")
+    if mvp_count >= 2:
+        add("good", f"{mvp_count}× MVP", f"Son {n} maçta {mvp_count} kez maçın MVP'si")
+    if feed_count >= 3:
+        add("bad", f"{feed_count}× Feed", f"Son {n} maçta {feed_count} kez düşük performans")
     if avg_deaths >= 8:
-        add("bad", f"Çok ölüyor (ort. {avg_deaths:.1f})")
+        add("bad", f"Çok Ölüyor ({avg_deaths:.1f})", f"Maç başı ortalama {avg_deaths:.1f} ölüm")
     elif avg_deaths <= 3 and n >= 4:
-        add("good", f"Az ölüyor (ort. {avg_deaths:.1f})")
+        add("good", f"Az Ölüyor ({avg_deaths:.1f})", f"Maç başı ortalama {avg_deaths:.1f} ölüm")
     if avg_dmg >= 0.27:
-        add("good", f"Takım hasarının %{round(avg_dmg * 100)}'ini veriyor")
+        add("good", f"Hasar %{round(avg_dmg * 100)}", f"Takım hasarının ortalama %{round(avg_dmg * 100)}'ini veriyor")
     if avg_kp >= 0.65:
-        add("good", f"Yüksek kill katılımı %{round(avg_kp * 100)}")
+        add("good", f"Katılım %{round(avg_kp * 100)}", f"Yüksek kill katılımı (%{round(avg_kp * 100)})")
     elif avg_kp <= 0.4 and n >= 4:
-        add("bad", f"Düşük kill katılımı %{round(avg_kp * 100)}")
+        add("bad", f"Düşük Katılım %{round(avg_kp * 100)}", f"Düşük kill katılımı (%{round(avg_kp * 100)})")
     if avg_cs >= 7.5:
-        add("good", f"Farm makinesi ({avg_cs} CS/dk)")
+        add("good", f"{avg_cs} CS/dk", f"Yüksek farm ortalaması ({avg_cs} CS/dk)")
     if avg_vision >= 1.6:
-        add("good", f"Vizyona önem veriyor ({avg_vision}/dk)")
+        add("good", f"Vizyon {avg_vision}", f"Yüksek görüş skoru ({avg_vision}/dk)")
     elif avg_vision < 0.5 and n >= 4:
-        add("bad", f"Çok düşük vizyon ({avg_vision}/dk)")
+        add("bad", "Düşük Vizyon", f"Çok düşük görüş skoru ({avg_vision}/dk)")
     if pentas:
-        add("good", f"{pentas} PENTAKILL")
+        add("good", f"{pentas}× Penta", f"Son {n} maçta {pentas} Pentakill")
     elif quadras:
-        add("good", f"{quadras} quadra kill")
+        add("good", f"{quadras}× Quadra", f"Son {n} maçta {quadras} Quadra Kill")
     if first_bloods >= 3:
-        add("info", f"Erken agresif: {first_bloods} first blood")
-    if len(last3) == 3 and all(not g["win"] for g in last3) and streak_type is False and streak < 3:
-        add("bad", "Son 3 maçı kaybetti")
-    if avg_duration_min <= 22:
-        add("info", f"Kısa maçlar (ort. {avg_duration_min} dk)")
-    elif avg_duration_min >= 35:
-        add("info", f"Uzun maçlar (ort. {avg_duration_min} dk)")
+        add("info", f"{first_bloods}× First Blood", f"Erken agresif: {first_bloods} ilk kan")
     if len(roles) >= 4 and n >= 6:
-        add("info", "Her rolü oynuyor (otofil)")
+        add("info", "Otofil", "Son maçlarda 4+ farklı rol oynamış")
 
     return {
         "games": len(games),
@@ -190,6 +200,13 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
         "wins": wins,
         "losses": n - wins,
         "winrate": round(wins / n * 100),
+        "avg_score": avg_score,
+        "mvp_count": mvp_count,
+        "ace_count": ace_count,
+        "feed_count": feed_count,
+        "main_role": main_role,
+        "cur_wins": cur_wins,
+        "champ_wr": champ_wr,
         "kda": round(kda, 2),
         "avg_kills": round(kills / n, 1),
         "avg_deaths": round(avg_deaths, 1),
@@ -216,6 +233,8 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
                 "a": g["assists"],
                 "queue_id": g["queue_id"],
                 "creation": g["creation"],
+                "perf_score": round(float(g.get("perf_score") or 5.0), 1),
+                "perf_tag": str(g.get("perf_tag") or "normal"),
             }
             for g in games
         ],
@@ -247,6 +266,12 @@ class LobbyAnalyzer:
 
         players: list[dict[str, Any]] = []
         for p in list(lobby.get("blue_team") or []) + list(lobby.get("red_team") or []):
+            is_skipped = bool(p.get("is_bot") or not p.get("puuid"))
+            champ_loading = p.get("champion_loading") or (
+                self.ddragon.by_id(p.get("champion_id"), p.get("champion_name")).get("loading_url", "")
+                if self.ddragon
+                else ""
+            )
             players.append(
                 {
                     "puuid": p.get("puuid") or "",
@@ -255,11 +280,14 @@ class LobbyAnalyzer:
                     "champion_id": p.get("champion_id"),
                     "champion_name": p.get("champion_name"),
                     "champion_icon": p.get("champion_icon"),
+                    "champion_loading": champ_loading,
                     "is_me": bool(p.get("is_me")),
                     "is_bot": bool(p.get("is_bot")),
                     "is_recognized": bool(p.get("is_recognized")),
                     "encounter": p.get("encounter"),
-                    "status": "skipped" if p.get("is_bot") or not p.get("puuid") else "pending",
+                    "status": "skipped" if is_skipped else "pending",
+                    "games_fetched": 0,
+                    "games_total": 0 if is_skipped else GAMES_PER_PLAYER,
                     "summary": None,
                     "error": None,
                 }
@@ -298,8 +326,13 @@ class LobbyAnalyzer:
                 if job["status"] == "error":
                     return
                 p["status"] = "loading"
+
+                def on_progress(fetched: int, total: int) -> None:
+                    p["games_fetched"] = fetched
+                    p["games_total"] = total
+
                 try:
-                    games = await self._load_games(p["puuid"], region)
+                    games = await self._load_games(p["puuid"], region, on_progress=on_progress)
                     p["summary"] = summarize_games(games, p["champion_name"] or "", int(p["champion_id"] or 0))
                     p["status"] = "done"
                 except RiotApiKeyExpiredError as exc:
@@ -326,22 +359,36 @@ class LobbyAnalyzer:
             job["status"] = "error"
             job["error"] = "Analiz beklenmedik şekilde durdu."
 
-    async def _load_games(self, puuid: str, region: str) -> list[dict[str, Any]]:
+    async def _load_games(
+        self,
+        puuid: str,
+        region: str,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[dict[str, Any]]:
         cached = self._player_cache.get(puuid)
         if cached and time.monotonic() - cached[0] < PLAYER_CACHE_TTL_SEC:
+            if on_progress:
+                on_progress(len(cached[1]), max(len(cached[1]), 1))
             return cached[1]
         ids = await self.riot.get_match_ids(puuid, region, count=GAMES_PER_PLAYER, priority=True)
+        target_ids = ids[:GAMES_PER_PLAYER]
+        if on_progress:
+            on_progress(0, len(target_ids))
         games: list[dict[str, Any]] = []
-        for mid in ids[:GAMES_PER_PLAYER]:
+        for idx, mid in enumerate(target_ids, start=1):
             try:
                 match = await self.riot.get_match(mid, region, priority=True)
             except RiotApiKeyExpiredError:
                 raise
             except RiotApiError:
+                if on_progress:
+                    on_progress(idx, len(target_ids))
                 continue
             row = extract_game(match, puuid, ddragon=self.ddragon)
             if row:
                 games.append(row)
+            if on_progress:
+                on_progress(idx, len(target_ids))
         self._player_cache[puuid] = (time.monotonic(), games)
         if len(self._player_cache) > 200:
             oldest = min(self._player_cache, key=lambda k: self._player_cache[k][0])

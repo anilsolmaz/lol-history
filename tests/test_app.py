@@ -98,9 +98,27 @@ class FakeDDragon(DDragonCache):
         super().__init__()
         self.version = "16.24.1"
         self._by_key = {
-            157: {"id": "Yasuo", "key": 157, "name": "Yasuo", "icon_url": "https://cdn/Yasuo.png"},
-            103: {"id": "Ahri", "key": 103, "name": "Ahri", "icon_url": "https://cdn/Ahri.png"},
-            59: {"id": "JarvanIV", "key": 59, "name": "Jarvan IV", "icon_url": "https://cdn/JarvanIV.png"},
+            157: {
+                "id": "Yasuo",
+                "key": 157,
+                "name": "Yasuo",
+                "icon_url": "https://cdn/Yasuo.png",
+                "loading_url": "https://cdn/loading/Yasuo_0.jpg",
+            },
+            103: {
+                "id": "Ahri",
+                "key": 103,
+                "name": "Ahri",
+                "icon_url": "https://cdn/Ahri.png",
+                "loading_url": "https://cdn/loading/Ahri_0.jpg",
+            },
+            59: {
+                "id": "JarvanIV",
+                "key": 59,
+                "name": "Jarvan IV",
+                "icon_url": "https://cdn/JarvanIV.png",
+                "loading_url": "https://cdn/loading/JarvanIV_0.jpg",
+            },
         }
         self._by_id_lower = {
             "yasuo": self._by_key[157],
@@ -1037,12 +1055,18 @@ def test_lobby_analysis_summary_and_endpoint_guard(tmp_path: Path) -> None:
     games = [extract_game(match(i, True, 2), "P", ddragon=ddragon) for i in range(6)]
     assert all(games)
     assert games[0]["champion_name"] == "Jarvan IV"
+    assert games[0]["perf_score"] >= 7.0
     sm = summarize_games(games, "Jarvan IV", 59)
     assert sm["valid_games"] == 6 and sm["winrate"] == 100 and sm["streak"] == 6
+    assert sm["avg_score"] >= 7.0
+    assert sm["mvp_count"] == 6
+    assert sm["main_role"] == "Jungle"
     labels = {t["label"] for t in sm["traits"]}
-    assert any("galibiyet serisi" in k for k in labels)
-    assert any("Jarvan IV ana şampiyonu" in k for k in labels)
-    assert not any("One-trick eğilimi" in k for k in labels)
+    assert "6G Seri" in labels
+    assert "Ana Şamp. 6/6" in labels
+    assert "6× MVP" in labels
+    assert not any(k.startswith("OTP:") for k in labels)
+    assert all(t.get("detail") for t in sm["traits"])
     assert extract_game(match(1, True, 1), "nobody") is None
 
     # API endpoint guard (409 when idle) + live lobby analysis + stale-PUUID fallback + encounter metadata
@@ -1126,11 +1150,17 @@ def test_lobby_analysis_summary_and_endpoint_guard(tmp_path: Path) -> None:
 
         assert data["status"] == "done"
         by_puuid = {p["puuid"]: p for p in data["players"]}
-        assert by_puuid[repeat_puuid]["is_recognized"] is True
-        assert by_puuid[repeat_puuid]["encounter"] is not None
-        assert by_puuid[repeat_puuid]["encounter"]["next_encounter_number"] == 2
-        assert by_puuid[repeat_puuid]["summary"]["valid_games"] == 2
-        assert by_puuid[repeat_puuid]["summary"]["top_champions"][0]["name"] == "Jarvan IV"
+        enemy = by_puuid[repeat_puuid]
+        assert enemy["is_recognized"] is True
+        assert enemy["champion_loading"] == "https://cdn/loading/JarvanIV_0.jpg"
+        assert enemy["games_fetched"] == 2
+        assert enemy["games_total"] == 2
+        assert enemy["encounter"] is not None
+        assert enemy["encounter"]["next_encounter_number"] == 2
+        assert enemy["summary"]["valid_games"] == 2
+        assert enemy["summary"]["avg_score"] > 0
+        assert enemy["summary"]["recent"][0]["perf_score"] > 0
+        assert enemy["summary"]["top_champions"][0]["name"] == "Jarvan IV"
 
 
 def test_recent_matches_repeat_count(tmp_path: Path) -> None:
