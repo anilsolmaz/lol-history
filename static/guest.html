@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>LoL History — Public Preview | anilsolmaz.com</title>
+  <meta name="description" content="Multi-account League of Legends PUUID encounter archive and real-time Spectator-v5 live lobby scanner by Anil Solmaz." />
+  <link rel="icon" href="https://anilsolmaz.com/favicon.svg?v=20261223e3" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #F6F8FA;
+      --card: #FFFFFF;
+      --ink: #0F172A;
+      --ink-2: #475569;
+      --muted: #64748B;
+      --border: #E2E8F0;
+      --accent: #4F46E5;
+      --accent-soft: #EEF2FF;
+      --emerald: #059669;
+      --emerald-soft: #ECFDF5;
+      --amber: #D97706;
+      --amber-soft: #FFFBEB;
+      --blue: #2563EB;
+      --rose: #E11D48;
+      --shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 2.75rem 1.25rem 3.5rem;
+      display: grid;
+      grid-template-columns: 1.28fr 0.92fr;
+      gap: 2rem;
+      align-items: start;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid #C7D2FE;
+      margin-bottom: 1rem;
+    }
+    h1 {
+      font-size: clamp(1.9rem, 3.6vw, 2.55rem);
+      font-weight: 800;
+      letter-spacing: -0.035em;
+      line-height: 1.1;
+      margin-bottom: 0.75rem;
+    }
+    .lead {
+      font-size: 0.98rem;
+      color: var(--ink-2);
+      margin-bottom: 1.5rem;
+      max-width: 560px;
+    }
+    .preview-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 1.25rem;
+      box-shadow: var(--shadow);
+      margin-bottom: 1.25rem;
+    }
+    .tabs-demo {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+    .tab-pill {
+      padding: 5px 11px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: 'JetBrains Mono', monospace;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink-2);
+      cursor: pointer;
+    }
+    .tab-pill.active {
+      background: var(--accent);
+      color: #FFFFFF;
+      border-color: var(--accent);
+    }
+    .lobby-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.75rem;
+      font-size: 12.5px;
+    }
+    .lobby-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+    }
+    .team {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.7rem;
+    }
+    .team-lbl {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 0.5rem;
+    }
+    .team-lbl.blue { color: var(--blue); }
+    .team-lbl.red { color: var(--rose); }
+    .player {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      margin-bottom: 5px;
+      color: var(--ink-2);
+    }
+    .player:last-child { margin-bottom: 0; }
+    .player.hit {
+      background: var(--amber-soft);
+      border-color: #FCD34D;
+      color: var(--ink);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hit-tag {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: var(--amber);
+      font-weight: 700;
+    }
+    .encounter-detail {
+      margin-top: 0.75rem;
+      padding: 0.7rem 0.85rem;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px dashed #CBD5E1;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .feat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+    }
+    .feat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem 1rem;
+    }
+    .feat strong { display: block; font-size: 12.5px; margin-bottom: 2px; }
+    .feat span { font-size: 11.5px; color: var(--muted); }
+    .auth-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 1.75rem;
+      box-shadow: var(--shadow);
+      position: sticky;
+      top: 64px;
+    }
+    .auth-card h2 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+    }
+    .auth-sub {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-bottom: 1.25rem;
+    }
+    .label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 5px;
+    }
+    .input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #CBD5E1;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 16px;
+      font-family: inherit;
+      margin-bottom: 12px;
+      outline: none;
+    }
+    .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14); }
+    .err {
+      display: none;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      color: #B91C1C;
+      font-size: 12.5px;
+      margin-bottom: 12px;
+    }
+    .btn {
+      width: 100%;
+      padding: 11px;
+      border: none;
+      border-radius: 10px;
+      background: var(--ink);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { opacity: 0.9; }
+    .links-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .link-btn {
+      flex: 1;
+      text-align: center;
+      padding: 9px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink-2);
+      font-size: 12.5px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .link-btn:hover { border-color: #94A3B8; color: var(--ink); }
+    @media (max-width: 860px) {
+      .wrap { grid-template-columns: 1fr; padding-top: 1.5rem; }
+      .auth-card { position: static; }
+      .lobby-grid, .feat-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <script defer src="https://anilsolmaz.com/ecosystem-bar.js?v=20261223e3" data-app="lolhistory" data-theme="light" data-auth-mode="standard"></script>
+
+  <main class="wrap">
+    <section>
+      <div class="badge">● Public Showcase · Sample Anonymized Data</div>
+      <h1>LoL History</h1>
+      <p class="lead">
+        Multi-account League of Legends encounter archive built on immutable Riot <strong>PUUID</strong> tracking and a real-time Spectator-v5 live lobby scanner. Sign in to access the live tracked accounts and Riot API sync controls.
+      </p>
+
+      <div class="preview-card">
+        <div class="tabs-demo" role="tablist">
+          <button type="button" class="tab-pill active" data-demo="acct1">Main#NA1 · 1,420 Matches</button>
+          <button type="button" class="tab-pill" data-demo="acct2">AltAccount#EUW · 384 Matches</button>
+        </div>
+
+        <div class="lobby-head">
+          <strong>Sample Live Lobby Scan (Click highlighted player)</strong>
+          <span style="color:var(--emerald);font-weight:600;font-size:11.5px;">8s Cooldown Ready</span>
+        </div>
+
+        <div class="lobby-grid" id="lobbyPreview">
+          <div class="team">
+            <div class="team-lbl blue">Blue Team</div>
+            <div class="player hit" data-note="Player_A (PUUID tracked): 4th encounter · 3W–1L record · Previous alias: OldNick_99 (renamed 4 months ago).">
+              <span>Player_A</span><span class="hit-tag">4th · 3W–1L</span>
+            </div>
+            <div class="player"><span>Summoner_2</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+            <div class="player"><span>Summoner_3</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+            <div class="player"><span>Summoner_4</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+            <div class="player"><span>Summoner_5</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+          </div>
+          <div class="team">
+            <div class="team-lbl red">Red Team</div>
+            <div class="player"><span>Opponent_1</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+            <div class="player hit" data-note="Alias_Tracked (PUUID tracked): 2nd encounter · 1W–1L record · Last seen in Ranked Solo 18 days ago.">
+              <span>Alias_Tracked</span><span class="hit-tag">2nd · 1W–1L</span>
+            </div>
+            <div class="player"><span>Opponent_3</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+            <div class="player"><span>Opponent_4</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+            <div class="player"><span>Opponent_5</span><span style="color:var(--muted);font-size:10px;">New</span></div>
+          </div>
+        </div>
+
+        <div class="encounter-detail" id="detailBox">
+          Click any highlighted player above to inspect sample PUUID encounter &amp; alias history.
+        </div>
+      </div>
+
+      <div class="feat-grid">
+        <div class="feat">
+          <strong>Multi-Account Tabs &amp; Diff Sync</strong>
+          <span>Switch tracked Riot accounts cleanly with per-account incremental sync and 8s live check cooldown.</span>
+        </div>
+        <div class="feat">
+          <strong>Immutable PUUID &amp; Aliases</strong>
+          <span>Historical Riot IDs stay searchable in <code>player_aliases</code> with Unicode/accent folding.</span>
+        </div>
+        <div class="feat">
+          <strong>Rate-Limit Safe Backfill</strong>
+          <span>1000+ match cursor pagination respecting Riot sliding windows &amp; <code>429 Retry-After</code>.</span>
+        </div>
+        <div class="feat">
+          <strong>SQLite WAL Architecture</strong>
+          <span>FastAPI + local SQLite WAL store protected behind unified <code>.anilsolmaz.com</code> JWT SSO.</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="auth-card">
+      <h2>Operator Sign-In</h2>
+      <p class="auth-sub">Sign in with your <strong>anilsolmaz.com</strong> SSO account to unlock the live multi-account dashboard.</p>
+      <div id="errBox" class="err"></div>
+      <form id="loginForm">
+        <label class="label" for="u">Username</label>
+        <input id="u" class="input" type="text" placeholder="admin" required autocomplete="username" />
+        <label class="label" for="p">Password</label>
+        <input id="p" class="input" type="password" placeholder="••••••••" required autocomplete="current-password" />
+        <button type="submit" id="submitBtn" class="btn">Sign In to Live App</button>
+      </form>
+      <div class="links-row">
+        <a href="https://anilsolmaz.com/demos/lolhistory/" class="link-btn" style="background:#EEF2FF;border-color:#C7D2FE;color:#4F46E5;">Interactive Demo ↗</a>
+        <a href="https://anilsolmaz.com" class="link-btn">← anilsolmaz.com</a>
+        <a href="https://github.com/anilsolmaz/lol-history" target="_blank" rel="noopener" class="link-btn">GitHub Source ↗</a>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    document.querySelectorAll('.player.hit').forEach((el) => {
+      el.addEventListener('click', () => {
+        document.getElementById('detailBox').textContent = el.getAttribute('data-note');
+      });
+    });
+    document.querySelectorAll('[data-demo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-demo]').forEach((b) => b.classList.toggle('active', b === btn));
+        document.getElementById('detailBox').textContent =
+          btn.dataset.demo === 'acct1'
+            ? 'Viewing sample Main#NA1 snapshot — 2 repeat players detected from 1,420 archived matches.'
+            : 'Viewing sample AltAccount#EUW snapshot — isolated per-account diff-only sync queue ready.';
+      });
+    });
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = document.getElementById('errBox');
+      const btn = document.getElementById('submitBtn');
+      err.style.display = 'none';
+      btn.disabled = true;
+      btn.textContent = 'Signing in...';
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            username: document.getElementById('u').value.trim(),
+            password: document.getElementById('p').value
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          try { localStorage.removeItem('as_auth_token'); } catch (ex) {}
+          window.location.href = '/';
+        } else {
+          err.textContent = data.detail || data.error || 'Invalid credentials.';
+          err.style.display = 'block';
+          btn.disabled = false;
+          btn.textContent = 'Sign In to Live App';
+        }
+      } catch (ex) {
+        err.textContent = 'Connection error. Please try again.';
+        err.style.display = 'block';
+        btn.disabled = false;
+        btn.textContent = 'Sign In to Live App';
+      }
+    });
+  </script>
+</body>
+</html>

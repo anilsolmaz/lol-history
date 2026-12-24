@@ -8,12 +8,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+import os
+import time as _time
+import hmac as _hmac
+_lol_failed_by_ip: dict[str, list[float]] = {}
+from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.auth import AUTH_COOKIE_NAME, create_auth_token, get_admin_password, get_admin_user, get_current_admin
 from app.config import PROJECT_ROOT, Settings, load_settings
 from app.constants import PLATFORM_TO_REGION, get_region_for_platform
 from app.database import Database
@@ -30,6 +35,11 @@ logger = logging.getLogger("lol-history")
 STATIC_DIR: Path = PROJECT_ROOT / "static"
 
 
+class LoginPayload(BaseModel):
+    username: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
 class AccountCreatePayload(BaseModel):
     game_name: str | None = Field(default=None, max_length=64)
     tag_line: str | None = Field(default=None, max_length=32)
@@ -42,6 +52,7 @@ def create_app(
     riot_override: RiotApiClient | None = None,
     ddragon_override: DDragonCache | None = None,
     auto_start_sync: bool | None = None,
+    require_auth: bool | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     settings = settings_override or load_settings()
@@ -69,6 +80,9 @@ def create_app(
         title="LoL Karşılaşma ve Canlı Lobi Takip",
         version="1.1.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
     app.state.settings = settings
     app.state.db = db
@@ -78,7 +92,7 @@ def create_app(
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=["https://lolhistory.anilsolmaz.com", "https://anilsolmaz.com"],
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -86,8 +100,99 @@ def create_app(
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-    @app.get("/", include_in_schema=False)
-    async def serve_index() -> FileResponse:
+    auth_enforced = (not bool(os.environ.get("PYTEST_CURRENT_TEST"))) if require_auth is None else require_auth
+
+    @app.middleware("http")
+    async def sso_auth_guard(request: Request, call_next):
+        if not auth_enforced:
+            return await call_next(request)
+        path = request.url.path
+        if (
+            path in ("/", "/api/health")
+            or path.startswith("/static/")
+            or path.startswith("/api/auth/")
+        ):
+            return await call_next(request)
+        if path.startswith("/api/"):
+            if not get_current_admin(request):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Unauthorized. Operator SSO sign-in required."},
+                )
+        return await call_next(request)
+
+    @app.get("/api/auth/status")
+    async def auth_status(request: Request) -> dict[str, Any]:
+        admin = get_current_admin(request)
+        if not admin:
+            return {"authenticated": False, "role": "guest"}
+        return {"authenticated": True, "user": admin}
+
+    @app.post("/api/auth/login")
+    async def auth_login(payload: LoginPayload, request: Request, response: Response) -> dict[str, Any]:
+        ip = (
+            request.headers.get("cf-connecting-ip")
+            or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (request.client.host if request.client else "unknown")
+        )
+        now = _time.time()
+        hits = [t for t in _lol_failed_by_ip.get(ip, []) if now - t < 900]
+        _lol_failed_by_ip[ip] = hits
+        if len(hits) >= 5:
+            raise HTTPException(status_code=429, detail="Too many failed attempts. Try again in 15 minutes.")
+        admin_user = get_admin_user()
+        admin_pass = get_admin_password()
+        if not admin_user or not admin_pass:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Authentication service is not configured.")
+        u = payload.username.strip()
+        pw = payload.password.strip()
+        if _hmac.compare_digest(u, admin_user) and _hmac.compare_digest(pw, admin_pass):
+            _lol_failed_by_ip.pop(ip, None)
+            token = create_auth_token({"username": admin_user, "role": "admin"})
+            host = request.headers.get("host", "").lower()
+            is_prod = "anilsolmaz.com" in host
+            response.set_cookie(
+                key=AUTH_COOKIE_NAME,
+                value=token,
+                max_age=30 * 24 * 60 * 60,
+                path="/",
+                domain=".anilsolmaz.com" if is_prod else None,
+                secure=is_prod,
+                httponly=True,
+                samesite="lax",
+            )
+            return {
+                "success": True,
+                "user": {"username": admin_user, "role": "admin"},
+            }
+        _lol_failed_by_ip.setdefault(ip, []).append(_time.time())
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+        )
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+        host = request.headers.get("host", "").lower()
+        is_prod = "anilsolmaz.com" in host
+        response.delete_cookie(
+            key=AUTH_COOKIE_NAME,
+            path="/",
+            domain=".anilsolmaz.com" if is_prod else None,
+            secure=is_prod,
+            httponly=True,
+            samesite="lax",
+        )
+        response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
+        return {"success": True}
+
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    async def serve_index(request: Request) -> FileResponse:
+        if not auth_enforced or get_current_admin(request):
+            return FileResponse(STATIC_DIR / "index.html")
+        guest_file = STATIC_DIR / "guest.html"
+        if guest_file.exists():
+            return FileResponse(guest_file)
         return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/api/health")

@@ -102,7 +102,7 @@ code {
 /* Topbar */
 .topbar {
   position: sticky;
-  top: 0;
+  top: var(--as-eco-bar-h, 0px);
   z-index: 40;
   background: rgba(11, 15, 20, 0.92);
   backdrop-filter: blur(12px);
