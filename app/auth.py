@@ -79,7 +79,7 @@ def get_current_admin(request: Request) -> dict[str, Any] | None:
     if token:
         user = verify_auth_token(token)
         if user:
-            return use
+            return user
 
     auth_header = request.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):
