@@ -1,10 +1,9 @@
-"""Environment configuration and atomic .env updater."""
+"""Read-only environment configuration loader."""
 
 from __future__ import annotations
 
 import os
-import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,7 +16,7 @@ DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 
 @dataclass
 class Settings:
-    riot_api_key: str
+    riot_api_key: str = field(repr=False)
     riot_game_name: str
     riot_tag_line: str
     riot_puuid: str
@@ -81,52 +80,3 @@ def load_settings(env_path: Path | None = None) -> Settings:
         env_path=target_env,
         live_check_cooldown_sec=live_cooldown,
     )
-
-
-def mask_api_key(key: str | None) -> str:
-    """Return a safe masked representation of a Riot API key for UI display."""
-    cleaned = (key or "").strip()
-    if not cleaned:
-        return ""
-    if len(cleaned) <= 12:
-        return "••••" + cleaned[-4:]
-    prefix = cleaned[:10] if cleaned.startswith("RGAPI-") else cleaned[:4]
-    return f"{prefix}••••{cleaned[-4:]}"
-
-
-def update_env_file(env_path: Path, updates: dict[str, str]) -> None:
-    """Atomically update or append key=value entries in a .env file with 0600 permissions."""
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    lines: list[str] = []
-    if env_path.exists():
-        lines = env_path.read_text(encoding="utf-8").splitlines()
-
-    remaining = dict(updates)
-    new_lines: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#") and "=" in line:
-            key = line.split("=", 1)[0].strip()
-            if key in remaining:
-                val = remaining.pop(key)
-                new_lines.append(f"{key}={val}")
-                continue
-        new_lines.append(line)
-
-    for key, val in remaining.items():
-        new_lines.append(f"{key}={val}")
-
-    content = "\n".join(new_lines) + "\n"
-    fd, tmp_name = tempfile.mkstemp(dir=str(env_path.parent), prefix=".env.tmp.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-            tmp_file.write(content)
-        os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, env_path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
-
-    for key, val in updates.items():
-        os.environ[key] = val

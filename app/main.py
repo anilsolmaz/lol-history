@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.config import PROJECT_ROOT, Settings, load_settings, mask_api_key, update_env_file
+from app.config import PROJECT_ROOT, Settings, load_settings
 from app.constants import PLATFORM_TO_REGION, get_region_for_platform
 from app.database import Database
 from app.ddragon import DDragonCache
@@ -28,13 +28,6 @@ logging.basicConfig(
 logger = logging.getLogger("lol-history")
 
 STATIC_DIR: Path = PROJECT_ROOT / "static"
-
-
-class ApiKeyUpdatePayload(BaseModel):
-    api_key: str = Field(..., min_length=10, max_length=128)
-    game_name: str | None = Field(default=None, max_length=64)
-    tag_line: str | None = Field(default=None, max_length=32)
-    platform: str | None = Field(default=None, max_length=10)
 
 
 class AccountCreatePayload(BaseModel):
@@ -145,7 +138,7 @@ def create_app(
         except RiotApiKeyExpiredError as exc:
             raise HTTPException(
                 status_code=400,
-                detail="Riot API anahtarı geçersiz veya süresi dolmuş. Önce API Key'i güncelleyin.",
+                detail="Riot API anahtarı geçersiz veya yapılandırılmamış. Sunucu yapılandırmasını kontrol edin.",
             ) from exc
         except RiotNotFoundError as exc:
             raise HTTPException(
@@ -221,7 +214,6 @@ def create_app(
             "stats": stats,
             "sync": sync_service.get_status(target_puuid or None),
             "ddragon_version": ddragon.version,
-            "has_api_key": bool(riot.api_key),
             "live_cooldown_seconds": settings.live_check_cooldown_sec,
         }
 
@@ -344,88 +336,6 @@ def create_app(
     async def trigger_incremental(puuid: str | None = Query(default=None)) -> dict[str, Any]:
         result = await sync_service.run_incremental_sync(puuid=puuid)
         return {**result, "sync": sync_service.get_status(puuid)}
-
-    @app.get("/api/settings")
-    async def get_settings_info() -> dict[str, Any]:
-        primary = sync_service.resolve_account()
-        return {
-            "has_api_key": bool(riot.api_key),
-            "masked_api_key": mask_api_key(riot.api_key),
-            "game_name": primary["game_name"] if primary else sync_service.my_game_name,
-            "tag_line": primary["tag_line"] if primary else sync_service.my_tag_line,
-            "platform": primary["platform"] if primary else settings.riot_platform,
-            "region": primary["region"] if primary else settings.riot_region,
-            "puuid": primary["puuid"] if primary else sync_service.my_puuid,
-            "rate_delay": settings.riot_rate_delay,
-            "live_cooldown_seconds": settings.live_check_cooldown_sec,
-            "sync_state": sync_service.get_status()["state"],
-            "platforms": sorted(PLATFORM_TO_REGION.keys()),
-        }
-
-    @app.post("/api/settings/api-key")
-    async def update_api_key(payload: ApiKeyUpdatePayload) -> dict[str, Any]:
-        new_key = payload.api_key.strip()
-        primary = sync_service.resolve_account()
-        game_name = (payload.game_name or (primary["game_name"] if primary else settings.riot_game_name)).strip()
-        tag_line = (payload.tag_line or (primary["tag_line"] if primary else settings.riot_tag_line)).strip()
-        platform = (payload.platform or (primary["platform"] if primary else settings.riot_platform)).strip().lower()
-        if platform not in PLATFORM_TO_REGION:
-            raise HTTPException(status_code=400, detail=f"Desteklenmeyen sunucu/platform: {platform}")
-        region = get_region_for_platform(platform)
-
-        # Validate the candidate API key against Riot Account-v1 before touching .env.
-        try:
-            acc = await riot.get_account_by_riot_id(
-                game_name,
-                tag_line,
-                region,
-                priority=True,
-                api_key_override=new_key,
-            )
-        except RiotApiKeyExpiredError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail="Girilen Riot API anahtarı geçersiz veya süresi dolmuş (401/403). .env güncellenmedi.",
-            ) from exc
-        except RiotNotFoundError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"{game_name}#{tag_line} ({region}) hesabı bulunamadı. Riot ID ve sunucuyu kontrol edin.",
-            ) from exc
-        except RiotApiError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Riot API doğrulama hatası: {exc}",
-            ) from exc
-
-        # Persist atomically in .env and apply in memory.
-        updates = {
-            "RIOT_API_KEY": new_key,
-            "RIOT_GAME_NAME": str(acc.get("gameName") or game_name),
-            "RIOT_TAG_LINE": str(acc.get("tagLine") or tag_line),
-            "RIOT_PUUID": str(acc["puuid"]),
-            "RIOT_PLATFORM": platform,
-            "RIOT_REGION": region,
-        }
-        update_env_file(settings.env_path, updates)
-
-        settings.riot_api_key = new_key
-        settings.riot_platform = platform
-        settings.riot_region = region
-        riot.set_api_key(new_key)
-        sync_service._save_account_identity(acc, platform, region)
-        sync_service.clear_live_cache()
-        sync_service.reset_key_error_states()
-
-        started = sync_service.start_backfill_background()
-        return {
-            "ok": True,
-            "masked_api_key": mask_api_key(new_key),
-            "riot_id": f"{acc.get('gameName') or game_name}#{acc.get('tagLine') or tag_line}",
-            "platform": platform,
-            "region": region,
-            "backfill_started": started,
-        }
 
     return app
 

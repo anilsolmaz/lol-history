@@ -12,6 +12,10 @@ data/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.puuid_map.json
+*.puuid_done.json
+*.db.bak*
+*.bak-*
 
 # Python
 .venv/

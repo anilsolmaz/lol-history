@@ -41,8 +41,6 @@
     syncStatusDot: document.getElementById('syncStatusDot'),
     refreshAllBtn: document.getElementById('refreshAllBtn'),
     refreshIcon: document.getElementById('refreshIcon'),
-    openApiKeyBtn: document.getElementById('openApiKeyBtn'),
-    bannerUpdateKeyBtn: document.getElementById('bannerUpdateKeyBtn'),
     apiKeyBanner: document.getElementById('apiKeyBanner'),
     apiKeyBannerDetail: document.getElementById('apiKeyBannerDetail'),
     syncProgressBar: document.getElementById('syncProgressBar'),
@@ -75,18 +73,6 @@
     paginationRow: document.getElementById('paginationRow'),
     loadMoreBtn: document.getElementById('loadMoreBtn'),
     footerMeta: document.getElementById('footerMeta'),
-    // API Key modal
-    apiKeyModal: document.getElementById('apiKeyModal'),
-    closeApiKeyModal: document.getElementById('closeApiKeyModal'),
-    cancelApiKeyBtn: document.getElementById('cancelApiKeyBtn'),
-    apiKeyForm: document.getElementById('apiKeyForm'),
-    currentMaskedKey: document.getElementById('currentMaskedKey'),
-    newApiKeyInput: document.getElementById('newApiKeyInput'),
-    cfgGameName: document.getElementById('cfgGameName'),
-    cfgTagLine: document.getElementById('cfgTagLine'),
-    cfgPlatform: document.getElementById('cfgPlatform'),
-    apiKeyFeedback: document.getElementById('apiKeyFeedback'),
-    saveApiKeyBtn: document.getElementById('saveApiKeyBtn'),
     // Add Account modal
     addAccountModal: document.getElementById('addAccountModal'),
     closeAddAccountModal: document.getElementById('closeAddAccountModal'),
@@ -441,7 +427,7 @@
 
     els.syncStatusDot.className = 'status-dot ' + (isKeyProblem || st === 'error' ? 'error' : isActiveBusy ? 'busy' : 'ok');
     if (isKeyProblem) {
-      els.syncIndicatorText.textContent = 'API Key Gerekli';
+      els.syncIndicatorText.textContent = 'API Bağlantı Hatası';
       els.apiKeyBanner.classList.remove('hidden');
       if (sync.last_error) {
         els.apiKeyBannerDetail.textContent = sync.last_error;
@@ -737,7 +723,7 @@
     const syncInfo = data.incremental_sync;
     let syncBadgeHtml = '';
     if (data.error === 'api_key_expired') {
-      syncBadgeHtml = `<div class="sync-feedback-line" style="color:#f4a4a4;border-color:rgba(217,88,88,0.35)">API Key süresi dolmuş. Yeni anahtar girin.</div>`;
+      syncBadgeHtml = `<div class="sync-feedback-line" style="color:#f4a4a4;border-color:rgba(217,88,88,0.35)">Sunucu API anahtarı geçersiz veya yapılandırılmamış.</div>`;
     } else if (data.error === 'api_error') {
       syncBadgeHtml = `<div class="sync-feedback-line">${esc(data.message)}</div>`;
     } else if (syncInfo?.added_matches > 0) {
@@ -1358,69 +1344,6 @@
     }
   }
 
-  /* -------------------- API Key Modal -------------------- */
-
-  async function openApiKeyModal() {
-    els.apiKeyFeedback.classList.add('hidden');
-    els.newApiKeyInput.value = '';
-    els.apiKeyModal.classList.remove('hidden');
-    try {
-      const cfg = await apiFetch('/api/settings');
-      els.currentMaskedKey.textContent = cfg.masked_api_key || 'Tanımlı değil';
-      els.cfgGameName.value = cfg.game_name || 'JitanX';
-      els.cfgTagLine.value = cfg.tag_line || 'SFO';
-      els.cfgPlatform.value = cfg.platform || 'na1';
-    } catch {
-      els.currentMaskedKey.textContent = 'Okunamadı';
-    }
-    setTimeout(() => els.newApiKeyInput.focus(), 40);
-  }
-
-  function closeApiKeyModal() {
-    els.apiKeyModal.classList.add('hidden');
-  }
-
-  async function handleApiKeySubmit(e) {
-    e.preventDefault();
-    const apiKey = els.newApiKeyInput.value.trim();
-    if (!apiKey) return;
-
-    els.saveApiKeyBtn.disabled = true;
-    els.saveApiKeyBtn.textContent = 'Doğrulanıyor…';
-    els.apiKeyFeedback.classList.add('hidden');
-
-    try {
-      const res = await apiFetch('/api/settings/api-key', {
-        method: 'POST',
-        body: JSON.stringify({
-          api_key: apiKey,
-          game_name: els.cfgGameName.value.trim() || null,
-          tag_line: els.cfgTagLine.value.trim() || null,
-          platform: els.cfgPlatform.value,
-        }),
-      });
-      state.liveCooldownUntilByPuuid.clear();
-      renderCooldownButton();
-      els.apiKeyFeedback.className = 'form-feedback success';
-      els.apiKeyFeedback.textContent = `Başarılı! ${res.riot_id} doğrulandı (${res.masked_api_key}). Senkronizasyon başlatıldı.`;
-      els.apiKeyFeedback.classList.remove('hidden');
-      showToast('Riot API Key güncellendi ve doğrulandı.');
-      await loadOverview();
-      ensureSyncPolling();
-      setTimeout(() => {
-        closeApiKeyModal();
-        checkLiveGame(false);
-      }, 900);
-    } catch (err) {
-      els.apiKeyFeedback.className = 'form-feedback error';
-      els.apiKeyFeedback.textContent = err.message;
-      els.apiKeyFeedback.classList.remove('hidden');
-    } finally {
-      els.saveApiKeyBtn.disabled = false;
-      els.saveApiKeyBtn.textContent = 'Doğrula ve Kaydet';
-    }
-  }
-
   /* -------------------- Wire Events -------------------- */
 
   function bindEvents() {
@@ -1514,15 +1437,6 @@
     });
 
     // Modals
-    els.openApiKeyBtn.addEventListener('click', openApiKeyModal);
-    els.bannerUpdateKeyBtn.addEventListener('click', openApiKeyModal);
-    els.closeApiKeyModal.addEventListener('click', closeApiKeyModal);
-    els.cancelApiKeyBtn.addEventListener('click', closeApiKeyModal);
-    els.apiKeyModal.addEventListener('click', (e) => {
-      if (e.target === els.apiKeyModal) closeApiKeyModal();
-    });
-    els.apiKeyForm.addEventListener('submit', handleApiKeySubmit);
-
     els.addAccountBtn.addEventListener('click', openAddAccountModal);
     els.closeAddAccountModal.addEventListener('click', closeAddAccountModal);
     els.cancelAddAccountBtn.addEventListener('click', closeAddAccountModal);
@@ -1556,7 +1470,6 @@
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       if (!els.matchDetailModal.classList.contains('hidden')) closeMatchDetailModal();
-      if (!els.apiKeyModal.classList.contains('hidden')) closeApiKeyModal();
       if (!els.addAccountModal.classList.contains('hidden')) closeAddAccountModal();
       if (!els.removeAccountModal.classList.contains('hidden')) closeRemoveAccountModal();
     });

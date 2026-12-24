@@ -56,11 +56,8 @@ class RiotApiClient:
         )
 
     @property
-    def api_key(self) -> str:
-        return self._api_key
-
-    def set_api_key(self, new_key: str) -> None:
-        self._api_key = (new_key or "").strip()
+    def has_api_key(self) -> bool:
+        return bool(self._api_key)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -103,12 +100,14 @@ class RiotApiClient:
         *,
         priority: bool = False,
         allow_404: bool = False,
-        api_key_override: str | None = None,
         max_attempts: int = 5,
     ) -> Any:
-        token = (api_key_override if api_key_override is not None else self._api_key).strip()
+        token = self._api_key.strip()
         if not token:
             raise RiotApiKeyExpiredError("Riot API key tanımlı değil.", status_code=401)
+
+        def _scrub(text: str) -> str:
+            return text.replace(token, "[REDACTED]") if token else text
 
         headers = {
             "X-Riot-Token": token,
@@ -121,7 +120,7 @@ class RiotApiClient:
                 resp = await self._client.get(url, headers=headers)
             except httpx.RequestError as exc:
                 if attempt == max_attempts:
-                    raise RiotApiError(f"Riot API bağlantı hatası: {exc}") from exc
+                    raise RiotApiError(f"Riot API bağlantı hatası: {_scrub(str(exc))}") from exc
                 await asyncio.sleep(min(2.0 * attempt, 8.0))
                 continue
 
@@ -134,7 +133,7 @@ class RiotApiClient:
                 raise RiotNotFoundError(f"Kayıt bulunamadı (404): {url}", status_code=404)
 
             if resp.status_code in (401, 403):
-                detail = resp.text[:240]
+                detail = _scrub(resp.text[:240])
                 raise RiotApiKeyExpiredError(
                     f"Riot API anahtarı geçersiz veya süresi dolmuş ({resp.status_code}). {detail}",
                     status_code=resp.status_code,
@@ -159,7 +158,7 @@ class RiotApiClient:
                 continue
 
             raise RiotApiError(
-                f"Riot API hatası ({resp.status_code}): {resp.text[:240]}",
+                f"Riot API hatası ({resp.status_code}): {_scrub(resp.text[:240])}",
                 status_code=resp.status_code,
             )
 
@@ -172,12 +171,11 @@ class RiotApiClient:
         region: str,
         *,
         priority: bool = True,
-        api_key_override: str | None = None,
     ) -> dict[str, Any]:
         gn = urllib.parse.quote(game_name.strip(), safe="")
         tl = urllib.parse.quote(tag_line.strip(), safe="")
         url = f"https://{region}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/{gn}/{tl}"
-        return await self._request_json(url, priority=priority, api_key_override=api_key_override)
+        return await self._request_json(url, priority=priority)
 
     async def get_account_by_puuid(
         self,
@@ -185,11 +183,10 @@ class RiotApiClient:
         region: str,
         *,
         priority: bool = True,
-        api_key_override: str | None = None,
     ) -> dict[str, Any]:
         enc = urllib.parse.quote(puuid.strip(), safe="")
         url = f"https://{region}.api.riotgames.com/riot/account/v1/accounts/by-puuid/{enc}"
-        return await self._request_json(url, priority=priority, api_key_override=api_key_override)
+        return await self._request_json(url, priority=priority)
 
     async def get_match_ids(
         self,

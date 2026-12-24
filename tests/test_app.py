@@ -12,7 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings, mask_api_key
+from app.config import Settings
 from app.database import Database
 from app.ddragon import DDragonCache
 from app.main import create_app
@@ -120,15 +120,13 @@ class FakeRiotClient(RiotApiClient):
         self.active_game = active_game
         self.valid_keys = {api_key}
 
-    async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True, api_key_override=None):
-        token = api_key_override if api_key_override is not None else self._api_key
-        if token not in self.valid_keys:
+    async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True):
+        if self._api_key not in self.valid_keys:
             raise RiotApiKeyExpiredError("Forbidden", status_code=403)
         return {"puuid": MY_PUUID, "gameName": game_name, "tagLine": tag_line}
 
-    async def get_account_by_puuid(self, puuid, region, *, priority=True, api_key_override=None):
-        token = api_key_override if api_key_override is not None else self._api_key
-        if token not in self.valid_keys:
+    async def get_account_by_puuid(self, puuid, region, *, priority=True):
+        if self._api_key not in self.valid_keys:
             raise RiotApiKeyExpiredError("Forbidden", status_code=403)
         return {"puuid": MY_PUUID, "gameName": "JitanX", "tagLine": "SFO"}
 
@@ -311,10 +309,9 @@ def test_live_lobby_enrichment_and_preview_exclusion(tmp_path: Path) -> None:
         assert prev["recognized_players"][0]["encounter"]["matches"][0]["match_id"] == "NA1_10"
 
 
-def test_api_key_update_validation_and_masking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_api_key_endpoints_removed_and_secret_protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env_file = tmp_path / ".env"
     initial_key = "RGAPI-old-valid-key-0001"
-    new_key = "RGAPI-new-valid-key-9999"
     env_file.write_text(f"RIOT_API_KEY={initial_key}\nCUSTOM_VAR=keepme\n", encoding="utf-8")
     monkeypatch.setenv("RIOT_API_KEY", initial_key)
 
@@ -332,8 +329,12 @@ def test_api_key_update_validation_and_masking(tmp_path: Path, monkeypatch: pyte
         auto_backfill_on_startup=False,
         env_path=env_file,
     )
+    assert initial_key not in repr(settings)
+
     fake_riot = FakeRiotClient(api_key=initial_key)
-    fake_riot.valid_keys.add(new_key)
+    assert not hasattr(fake_riot, "api_key")
+    assert not hasattr(fake_riot, "set_api_key")
+    assert fake_riot.has_api_key is True
 
     app = create_app(
         settings_override=settings,
@@ -343,27 +344,28 @@ def test_api_key_update_validation_and_masking(tmp_path: Path, monkeypatch: pyte
     )
 
     with TestClient(app) as client:
-        # Masking check
-        s_resp = client.get("/api/settings")
-        assert s_resp.status_code == 200
-        masked = s_resp.json()["masked_api_key"]
-        assert initial_key not in masked
-        assert masked == mask_api_key(initial_key)
+        assert client.get("/api/settings").status_code == 404
+        assert client.post("/api/settings/api-key", json={"api_key": "RGAPI-new-valid-key-9999"}).status_code == 404
 
-        # Invalid key must return 400 and leave .env untouched
-        bad = client.post("/api/settings/api-key", json={"api_key": "RGAPI-invalid-key-bad"})
-        assert bad.status_code == 400
-        assert initial_key in env_file.read_text(encoding="utf-8")
+        overview = client.get("/api/overview")
+        assert overview.status_code == 200
+        overview_text = overview.text
+        assert initial_key not in overview_text
+        assert "masked_api_key" not in overview_text
+        assert "has_api_key" not in overview_text
 
-        # Valid key updates .env atomically with 0600 permissions and preserves other lines
-        good = client.post("/api/settings/api-key", json={"api_key": new_key})
-        assert good.status_code == 200
-        assert good.json()["ok"] is True
-        content = env_file.read_text(encoding="utf-8")
-        assert f"RIOT_API_KEY={new_key}" in content
-        assert "CUSTOM_VAR=keepme" in content
-        mode = stat.S_IMODE(os.stat(env_file).st_mode)
-        assert mode == 0o600
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert initial_key not in health.text
+        assert "masked_api_key" not in health.text
+        assert "has_api_key" not in health.text
+
+        index_html = client.get("/")
+        assert index_html.status_code == 200
+        for forbidden in ("apiKeyModal", "openApiKeyBtn", "bannerUpdateKeyBtn", "/api/settings/api-key"):
+            assert forbidden not in index_html.text
+
+        assert env_file.read_text(encoding="utf-8") == f"RIOT_API_KEY={initial_key}\nCUSTOM_VAR=keepme\n"
 
 
 def test_riot_client_429_retry_after() -> None:
@@ -410,7 +412,7 @@ def test_refresh_repeat_player_identities_updates_renamed_player(tmp_path: Path)
     )
 
     class RenameRiotClient(FakeRiotClient):
-        async def get_account_by_puuid(self, puuid, region, *, priority=True, api_key_override=None):
+        async def get_account_by_puuid(self, puuid, region, *, priority=True):
             if puuid == "puuid-renamed":
                 return {"puuid": puuid, "gameName": "cncbunni", "tagLine": "ono"}
             return {"puuid": puuid, "gameName": "JitanX", "tagLine": "SFO"}
@@ -549,12 +551,12 @@ def test_account_crud_and_diff_only_readd(tmp_path: Path) -> None:
     fetched_matches: list[str] = []
 
     class MultiRiotClient(FakeRiotClient):
-        async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True, api_key_override=None):
+        async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True):
             if tag_line.upper() == "TR1" and region == "europe":
                 return {"puuid": tr_puuid, "gameName": game_name, "tagLine": "TR1"}
             return {"puuid": MY_PUUID, "gameName": game_name, "tagLine": tag_line}
 
-        async def get_account_by_puuid(self, puuid, region, *, priority=True, api_key_override=None):
+        async def get_account_by_puuid(self, puuid, region, *, priority=True):
             if puuid == tr_puuid:
                 return {"puuid": tr_puuid, "gameName": "JitanX", "tagLine": "TR1"}
             return {"puuid": MY_PUUID, "gameName": "JitanX", "tagLine": "SFO"}
@@ -655,12 +657,12 @@ def test_live_game_cooldown_per_account(tmp_path: Path) -> None:
     live_calls: list[tuple[str, str]] = []
 
     class CountingLiveRiot(FakeRiotClient):
-        async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True, api_key_override=None):
+        async def get_account_by_riot_id(self, game_name, tag_line, region, *, priority=True):
             if tag_line == "TR1":
                 return {"puuid": tr_puuid, "gameName": game_name, "tagLine": "TR1"}
             return {"puuid": MY_PUUID, "gameName": game_name, "tagLine": tag_line}
 
-        async def get_account_by_puuid(self, puuid, region, *, priority=True, api_key_override=None):
+        async def get_account_by_puuid(self, puuid, region, *, priority=True):
             if puuid == tr_puuid:
                 return {"puuid": tr_puuid, "gameName": "JitanX", "tagLine": "TR1"}
             return {"puuid": MY_PUUID, "gameName": "JitanX", "tagLine": "SFO"}
@@ -695,9 +697,8 @@ def test_live_game_cooldown_per_account(tmp_path: Path) -> None:
         assert len(live_calls) == 2
         assert live_calls[1] == (tr_puuid, "tr1")
 
-        # Updating API key clears cooldown cache
-        upd = client.post("/api/settings/api-key", json={"api_key": "RGAPI-valid-test-key-1234"})
-        assert upd.status_code == 200
+        # Clearing live cache resets cooldown cache
+        app.state.sync.clear_live_cache()
         r4 = client.get(f"/api/live?puuid={MY_PUUID}&sync=false").json()
         assert r4["cached"] is False
         assert len(live_calls) == 3

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261223v6" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261224v1" />
 </head>
 <body>
   <header class="topbar" id="topbar">
@@ -46,10 +46,6 @@
           <span class="status-dot" id="syncStatusDot"></span>
           <span id="syncIndicatorText">Hazır</span>
         </div>
-        <button type="button" class="btn btn-secondary" id="openApiKeyBtn">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <span>API Key Güncelle</span>
-        </button>
         <button type="button" class="btn btn-primary" id="refreshAllBtn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="refreshIcon" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span>Yenile</span>
@@ -63,9 +59,8 @@
     <section class="alert-banner alert-danger hidden" id="apiKeyBanner" role="alert">
       <div class="alert-banner-copy">
         <strong>Riot API anahtarı süresi dolmuş veya geçersiz</strong>
-        <span id="apiKeyBannerDetail">Canlı oyun kontrolü ve yeni maç senkronizasyonu için yeni bir RGAPI anahtarı girin. Arşivdeki veriler güvende.</span>
+        <span id="apiKeyBannerDetail">Sunucu tarafındaki Riot API anahtarı geçersiz veya yapılandırılmamış. Arşivdeki veriler güvende.</span>
       </div>
-      <button type="button" class="btn btn-banner" id="bannerUpdateKeyBtn">API Key Güncelle</button>
     </section>
 
     <!-- Live Backfill Progress Strip -->
@@ -241,77 +236,6 @@
     </div>
   </footer>
 
-  <!-- API Key Update Modal -->
-  <div class="modal-backdrop hidden" id="apiKeyModal" role="dialog" aria-modal="true" aria-labelledby="apiKeyModalTitle">
-    <div class="modal-card">
-      <div class="modal-header">
-        <div>
-          <h3 id="apiKeyModalTitle">Riot API Key Güncelle</h3>
-          <p class="modal-subtitle">Anahtar Riot Account-v1 üzerinden doğrulanır, geçerliyse <code>.env</code> dosyasına kaydedilir ve senkronizasyon devam eder.</p>
-        </div>
-        <button type="button" class="modal-close" id="closeApiKeyModal" aria-label="Kapat">&times;</button>
-      </div>
-
-      <div class="modal-current">
-        <span class="modal-current-label">Mevcut Anahtar</span>
-        <code class="mono" id="currentMaskedKey">—</code>
-      </div>
-
-      <form id="apiKeyForm" class="modal-form">
-        <div class="form-field">
-          <label for="newApiKeyInput">Yeni Riot API Key</label>
-          <input
-            type="password"
-            id="newApiKeyInput"
-            name="api_key"
-            placeholder="RGAPI-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-            required
-            autocomplete="off"
-          />
-          <span class="field-hint">
-            <a href="https://developer.riotgames.com/" target="_blank" rel="noopener">developer.riotgames.com</a> üzerinden yeni 24 saatlik Development Key alabilirsiniz.
-          </span>
-        </div>
-
-        <details class="advanced-fields">
-          <summary>Hesap / Sunucu Ayarları (Opsiyonel)</summary>
-          <div class="form-grid">
-            <div class="form-field">
-              <label for="cfgGameName">Game Name</label>
-              <input type="text" id="cfgGameName" placeholder="JitanX" />
-            </div>
-            <div class="form-field">
-              <label for="cfgTagLine">Tagline</label>
-              <input type="text" id="cfgTagLine" placeholder="SFO" />
-            </div>
-            <div class="form-field">
-              <label for="cfgPlatform">Sunucu (Platform)</label>
-              <select id="cfgPlatform">
-                <option value="na1">NA1 (Americas)</option>
-                <option value="euw1">EUW1 (Europe)</option>
-                <option value="eun1">EUN1 (Europe)</option>
-                <option value="tr1">TR1 (Europe)</option>
-                <option value="kr">KR (Asia)</option>
-                <option value="jp1">JP1 (Asia)</option>
-                <option value="br1">BR1 (Americas)</option>
-                <option value="la1">LA1 (Americas)</option>
-                <option value="la2">LA2 (Americas)</option>
-                <option value="oc1">OC1 (SEA)</option>
-              </select>
-            </div>
-          </div>
-        </details>
-
-        <div class="form-feedback hidden" id="apiKeyFeedback"></div>
-
-        <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" id="cancelApiKeyBtn">İptal</button>
-          <button type="submit" class="btn btn-primary" id="saveApiKeyBtn">Doğrula ve Kaydet</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
   <!-- Add Account Modal -->
   <div class="modal-backdrop hidden" id="addAccountModal" role="dialog" aria-modal="true" aria-labelledby="addAccountModalTitle">
     <div class="modal-card">
@@ -422,6 +346,6 @@
   <!-- Toast container -->
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261223v6"></script>
+  <script src="/static/app.js?v=20261224v1"></script>
 </body>
 </html>

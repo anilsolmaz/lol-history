@@ -200,17 +200,9 @@ class SyncService:
     def any_sync_running(self) -> bool:
         return self._sync_lock.locked() or bool(self._backfill_queue)
 
-    def reset_key_error_states(self) -> None:
-        """Reset api_key_expired / unconfigured states across all accounts after key update."""
-        for st in self._statuses.values():
-            if st["state"] in ("api_key_expired", "unconfigured"):
-                st["state"] = "idle"
-                st["last_error"] = None
-                st["phase_label"] = "API Key güncellendi, senkronizasyon başlatılıyor..."
-
     async def ensure_identity(self, puuid: str | None = None, *, force_refresh: bool = False) -> str:
         """Resolve and cache a tracked account's PUUID and latest Riot ID."""
-        if not self.riot.api_key:
+        if not self.riot.has_api_key:
             target = puuid or self.my_puuid
             if target:
                 st = self._status_for(target)
@@ -679,7 +671,7 @@ class SyncService:
         if not scoreboard:
             return None
 
-        if not scoreboard.get("stats_enriched") and self.riot.api_key:
+        if not scoreboard.get("stats_enriched") and self.riot.has_api_key:
             region = self._region_from_match_id(match_id, fallback_region)
             try:
                 match_json = await self.riot.get_match(match_id, region, priority=True)

@@ -13,7 +13,6 @@ League of Legends için kalıcı **PUUID** kimlik takibine dayanan kişisel kar�
   - Canlı maçta değilseniz `"Şu an aktif maç bulunamadı"` bilgisini gösterir ve son oynanan yeni maçları otomatik çeker (*incremental sync*).
   - **Son Maç ile Lobi Önizle** butonu ile canlı maçta değilken bile uyarı kartlarını gerçek verilerle test edebilirsiniz.
 - **Tüm Zamanlar Tekrar Eden Oyuncular Tablosu:** Arama (güncel + eski nick), mod filtresi (`Ranked`, `Normal`, `ARAM`), ilişki filtresi (`Takım Arkadaşı`, `Rakip`, `Sadece Takım Ark.`, `Sadece Rakip`, `3+ Maç`, `5+ Maç`, `Nick Değiştiren`) ve satır içi genişleyen tam maç geçmişi.
-- **Web Arayüzünden API Key Güncelleme:** Süresi dolan Riot API anahtarı doğrudan arayüzden doğrulanıp `.env` dosyasına atomik olarak (`0600`) kaydedilir ve arka plan senkronizasyonu kaldığı yerden devam eder.
 
 ## Yerel Kurulum
 
@@ -63,10 +62,10 @@ Tarayıcıda `http://127.0.0.1:8000` adresini açın.
 
 ## Riot API Key Nasıl Güncellenir?
 
-Riot Development API Key her 24 saatte bir yenilenmelidir:
+Güvenlik nedeniyle web arayüzünde veya API'de herhangi bir API key görüntüleme/güncelleme ucu bulunmaz. `RIOT_API_KEY` yalnızca sunucu tarafında `.env` (`chmod 600`) üzerinden yönetilir:
 
-1. **Web Arayüzünden (Önerilen):** Sağ üstteki **"API Key Güncelle"** butonuna tıklayın, yeni `RGAPI-...` anahtarını yapıştırıp **"Doğrula ve Kaydet"** deyin. Anahtar Riot Account-v1 üzerinde doğrulanır, `.env` dosyasına güvenli şekilde yazılır ve senkronizasyon devam eder.
-2. **Sunucudan Manuel:** `.env` içindeki `RIOT_API_KEY=` satırını güncelleyip servisi yeniden başlatın (`docker compose restart` veya `sudo systemctl restart lol-history`).
+1. Sunucuda `.env` içindeki `RIOT_API_KEY=` satırını güncelleyin (dosya izinleri `0600` kalmalıdır).
+2. Servisi yeniden başlatın (`docker compose restart` veya `sudo systemctl restart lolhistory`).
 
 ## Testler
 
