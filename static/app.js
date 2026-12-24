@@ -578,32 +578,16 @@
     `;
   }
 
-  function renderActiveLobby(data) {
-    stopLiveClock();
+  function currentLiveClockHtml(isPreview) {
+    if (isPreview) return '';
+    const elapsed = Math.max(0, Math.floor((Date.now() - state.liveFetchedAtMs) / 1000));
+    const current = Math.max(0, state.liveBaseLengthSec + elapsed);
+    return ` · <span class="live-clock" id="liveMatchClock">${esc(formatDuration(current))}</span>`;
+  }
 
-    if (data.is_preview) {
-      els.previewNotice.classList.remove('hidden');
-      els.exitPreviewBtn.classList.remove('hidden');
-      els.previewLobbyBtn.classList.add('hidden');
-      const resLabel = data.preview_match_result ? 'Galibiyet' : 'Mağlubiyet';
-      els.previewNoticeText.textContent = `Gerçek canlı maç değil — ${formatDateTime(data.preview_match_creation)} tarihli ${data.queue_label} (${resLabel}) maçı örnek alındı. Diğer oyuncular önceki tüm maçlara göre sorgulandı.`;
-    } else {
-      els.previewNotice.classList.add('hidden');
-      els.exitPreviewBtn.classList.add('hidden');
-      els.previewLobbyBtn.classList.remove('hidden');
-    }
-
-    const recognized = data.recognized_players || [];
-    const summaryBadge = recognized.length > 0
-      ? `<span class="live-summary-badge warn">${recognized.length} tanıdık oyuncu tespit edildi</span>`
-      : `<span class="live-summary-badge calm">Bu lobide daha önce karşılaştığın oyuncu yok</span>`;
-
-    const clockHtml = data.is_preview
-      ? `<span class="live-clock">${esc(formatDuration(data.game_length))} (Arşiv)</span>`
-      : `<span class="live-clock" id="liveMatchClock">${esc(formatDuration(data.game_length))}</span>`;
-
-    const alertCardsHtml = recognized.length > 0
-      ? `
+  function renderRecognizedAlertsHtml(recognized) {
+    if (!recognized || recognized.length === 0) return '';
+    return `
         <div class="alerts-section">
           <h3 class="alerts-heading">Tanıdık Oyuncu Uyarı Kartları</h3>
           ${recognized.map((p) => {
@@ -649,8 +633,34 @@
             `;
           }).join('')}
         </div>
-      `
-      : '';
+      `;
+  }
+
+  function renderActiveLobby(data) {
+    stopLiveClock();
+
+    if (data.is_preview) {
+      els.previewNotice.classList.remove('hidden');
+      els.exitPreviewBtn.classList.remove('hidden');
+      els.previewLobbyBtn.classList.add('hidden');
+      const resLabel = data.preview_match_result ? 'Galibiyet' : 'Mağlubiyet';
+      els.previewNoticeText.textContent = `Gerçek canlı maç değil — ${formatDateTime(data.preview_match_creation)} tarihli ${data.queue_label} (${resLabel}) maçı örnek alındı. Diğer oyuncular önceki tüm maçlara göre sorgulandı.`;
+    } else {
+      els.previewNotice.classList.add('hidden');
+      els.exitPreviewBtn.classList.add('hidden');
+      els.previewLobbyBtn.classList.remove('hidden');
+    }
+
+    const recognized = data.recognized_players || [];
+    const summaryBadge = recognized.length > 0
+      ? `<span class="live-summary-badge warn">${recognized.length} tanıdık oyuncu tespit edildi</span>`
+      : `<span class="live-summary-badge calm">Bu lobide daha önce karşılaştığın oyuncu yok</span>`;
+
+    const clockHtml = data.is_preview
+      ? `<span class="live-clock">${esc(formatDuration(data.game_length))} (Arşiv)</span>`
+      : `<span class="live-clock" id="liveMatchClock">${esc(formatDuration(data.game_length))}</span>`;
+
+    const alertCardsHtml = renderRecognizedAlertsHtml(recognized);
 
     const renderTeamRows = (players) => players.map((p) => {
       const classes = ['roster-row'];
@@ -729,27 +739,33 @@
 
   /* -------------------- Lobby "last 10 games" analysis -------------------- */
   function analysisPlayerRow(p) {
-    const labels = { pending: 'Sırada', loading: 'Çekiliyor…', done: 'Hazır', error: 'Hata', skipped: 'Bot' };
+    const labels = { pending: 'Sırada', loading: 'Çekiliyor…', done: 'Hazır', error: 'Hata' };
+    const stateLabel = p.status === 'skipped' ? (p.is_bot ? 'Bot' : 'Gizli') : (labels[p.status] || p.status);
     const cls = p.status === 'done' ? 'ok' : p.status === 'error' ? 'err' : p.status === 'loading' ? 'busy' : '';
+    const encFlag = p.encounter ? ` <span class="repeat-flag">↻ ${p.encounter.next_encounter_number}. maç</span>` : '';
     return `
       <div class="analysis-prog-row ${cls}">
         ${p.champion_icon ? `<img class="champ-icon-sm" src="${esc(p.champion_icon)}" alt="" />` : ''}
-        <span class="analysis-prog-name">${esc(p.riot_id)}</span>
-        <span class="analysis-prog-state">${p.status === 'loading' ? '<span class="mini-spinner" aria-hidden="true"></span>' : ''}${labels[p.status] || p.status}</span>
+        <span class="analysis-prog-name">${esc(p.riot_id)}${encFlag}</span>
+        <span class="analysis-prog-state">${p.status === 'loading' ? '<span class="mini-spinner" aria-hidden="true"></span>' : ''}${stateLabel}</span>
       </div>`;
   }
 
   function renderAnalysisProgress(job) {
     const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
+    const alertsHtml = state.lastLobby && String(state.lastLobby.game_id) === String(job.game_id)
+      ? renderRecognizedAlertsHtml(state.lastLobby.recognized_players || [])
+      : '';
     els.liveContainer.innerHTML = `
       <div class="analysis-panel">
         <div class="analysis-head">
           <div>
             <h2 class="analysis-title">Lobi analiz ediliyor…</h2>
-            <p class="section-subtitle">Her oyuncunun son 10 maçı çekiliyor. Rate limit nedeniyle 1-2 dakika sürebilir; bitince sonuç ekranı açılacak.</p>
+            <p class="section-subtitle">${esc(job.queue_label || '')}${job.game_id ? ` · #${esc(job.game_id)}` : ''}${currentLiveClockHtml(job.is_preview)} · Her oyuncunun son 10 maçı çekiliyor. Rate limit nedeniyle 1-2 dakika sürebilir; bitince sonuç ekranı açılacak.</p>
           </div>
           <button type="button" class="btn btn-ghost btn-sm" id="cancelAnalysisBtn">İptal / Lobiye Dön</button>
         </div>
+        ${alertsHtml}
         <div class="analysis-bar"><div class="analysis-bar-fill" style="width:${pct}%"></div></div>
         <div class="mono analysis-bar-label">${job.done}/${job.total} oyuncu · %${pct}</div>
         <div class="analysis-prog-list">${job.players.map(analysisPlayerRow).join('')}</div>
@@ -763,7 +779,7 @@
   }
 
   async function startLobbyAnalysis(lobby) {
-    stopLiveClock();
+    if (lobby.is_preview) stopLiveClock();
     const token = (state.analysisToken = (state.analysisToken || 0) + 1);
     const seq = state.switchSeq;
     try {
@@ -796,20 +812,27 @@
 
   function analysisPlayerCard(p) {
     const sm = p.summary;
+    const cardCls = `acard${p.is_recognized ? ' is-recognized' : ''}${p.is_me ? ' is-me' : ''}`;
+    const encBadge = p.encounter
+      ? ` <span class="badge repeat-inline-badge">${p.encounter.next_encounter_number}. maç · ${p.encounter.my_wins}G-${p.encounter.my_losses}M</span>`
+      : '';
+    const prevHint = p.encounter?.previous_names?.length
+      ? ` · eski: ${esc(p.encounter.previous_names.join(', '))}`
+      : '';
     const head = `
       <div class="acard-head">
         ${p.champion_icon ? `<img class="champ-icon-sm" src="${esc(p.champion_icon)}" alt="${esc(p.champion_name)}" />` : ''}
         <div class="acard-names">
-          <strong>${esc(p.riot_id)}${p.is_me ? ' <span class="badge badge-me">Sen</span>' : ''}</strong>
-          <span>${esc(p.champion_name)}</span>
+          <strong>${esc(p.riot_id)}${p.is_me ? ' <span class="badge badge-me">Sen</span>' : ''}${encBadge}</strong>
+          <span>${esc(p.champion_name)}${prevHint}</span>
         </div>
       </div>`;
     if (p.status === 'skipped') {
-      return `<article class="acard">${head}<div class="acard-empty">Bot — analiz yok</div></article>`;
+      return `<article class="${cardCls}">${head}<div class="acard-empty">${p.is_bot ? 'Bot — analiz yok' : 'Gizli profil — analiz yok'}</div></article>`;
     }
     if (p.status !== 'done' || !sm || !sm.valid_games) {
       const msg = p.status === 'error' ? `Veri alınamadı (${esc(p.error || 'hata')})` : 'Yeterli maç verisi yok';
-      return `<article class="acard">${head}<div class="acard-empty">${msg}</div></article>`;
+      return `<article class="${cardCls}">${head}<div class="acard-empty">${msg}</div></article>`;
     }
     const wrCls = sm.winrate >= 55 ? 'good' : sm.winrate <= 45 ? 'bad' : '';
     const recent = (sm.recent || []).map((g) => {
@@ -820,7 +843,7 @@
     const traits = (sm.traits || []).map((t) => `<span class="trait ${esc(t.kind)}">${esc(t.label)}</span>`).join('')
       || '<span class="trait info">Dikkat çeken bir özellik yok</span>';
     return `
-      <article class="acard">
+      <article class="${cardCls}">
         ${head}
         <div class="acard-recent"><div class="rdots">${recent}</div><span class="mono acard-wr ${wrCls}">${sm.wins}G-${sm.losses}M · %${sm.winrate}</span></div>
         <div class="acard-stats">
@@ -840,15 +863,19 @@
     const blue = job.players.filter((p) => p.team_id === 100);
     const red = job.players.filter((p) => p.team_id !== 100);
     const failed = job.players.filter((p) => p.status === 'error').length;
+    const alertsHtml = state.lastLobby && String(state.lastLobby.game_id) === String(job.game_id)
+      ? renderRecognizedAlertsHtml(state.lastLobby.recognized_players || [])
+      : '';
     els.liveContainer.innerHTML = `
       <div class="analysis-panel">
         <div class="analysis-head">
           <div>
             <h2 class="analysis-title">Lobi Analizi — Son 10 Maç</h2>
-            <p class="section-subtitle">${esc(job.queue_label || '')} · #${esc(job.game_id)}${failed ? ` · ${failed} oyuncu için veri alınamadı` : ''}</p>
+            <p class="section-subtitle">${esc(job.queue_label || '')} · #${esc(job.game_id)}${currentLiveClockHtml(job.is_preview)}${failed ? ` · ${failed} oyuncu için veri alınamadı` : ''}</p>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="analysisBackBtn">Lobiye Dön</button>
         </div>
+        ${alertsHtml}
         <div class="analysis-teams">
           <div class="analysis-team blue"><div class="team-panel-header"><span>Mavi Takım</span></div>${blue.map(analysisPlayerCard).join('')}</div>
           <div class="analysis-team red"><div class="team-panel-header"><span>Kırmızı Takım</span></div>${red.map(analysisPlayerCard).join('')}</div>

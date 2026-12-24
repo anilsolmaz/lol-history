@@ -36,7 +36,7 @@ def _safe_div(a: float, b: float) -> float:
     return a / b if b else 0.0
 
 
-def extract_game(match: dict[str, Any], puuid: str) -> dict[str, Any] | None:
+def extract_game(match: dict[str, Any], puuid: str, ddragon: Any = None) -> dict[str, Any] | None:
     """Reduce a Match-v5 payload to the single player's relevant stats (None if unusable)."""
     info = match.get("info") or {}
     parts = info.get("participants") or []
@@ -54,6 +54,9 @@ def extract_game(match: dict[str, Any], puuid: str) -> dict[str, Any] | None:
     k, d, a = (int(me.get(x) or 0) for x in ("kills", "deaths", "assists"))
     cs = int(me.get("totalMinionsKilled") or 0) + int(me.get("neutralMinionsKilled") or 0)
     mins = max(duration / 60.0, 1.0)
+    champ_id = int(me.get("championId") or 0)
+    raw_champ = me.get("championName") or ""
+    champ_name = ddragon.by_id(champ_id, raw_champ)["name"] if ddragon is not None else raw_champ
     return {
         "match_id": (match.get("metadata") or {}).get("matchId"),
         "queue_id": int(info.get("queueId") or 0),
@@ -62,8 +65,8 @@ def extract_game(match: dict[str, Any], puuid: str) -> dict[str, Any] | None:
         "duration": duration,
         "remake": remake,
         "win": bool(me.get("win")),
-        "champion_id": int(me.get("championId") or 0),
-        "champion_name": me.get("championName") or "",
+        "champion_id": champ_id,
+        "champion_name": champ_name,
         "role": me.get("teamPosition") or me.get("individualPosition") or "",
         "kills": k,
         "deaths": d,
@@ -139,7 +142,12 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
         add("good", f"{current_champion} ana şampiyonu: {cur_games}/{n} maç, {cur_wins}G")
     elif cur_games >= 3:
         add("info", f"{current_champion}: {cur_games}/{n} maç, {cur_wins}G")
-    if top_champ_n >= 6 and top_champ != current_champion:
+    top_champ_ids = {g["champion_id"] for g in played if g["champion_name"] == top_champ and g["champion_id"]}
+    is_same_as_current = (
+        top_champ == current_champion
+        or (bool(current_champion_id) and current_champion_id in top_champ_ids)
+    )
+    if top_champ_n >= 6 and not is_same_as_current:
         add("info", f"One-trick eğilimi: {top_champ} ({top_champ_n}/{n})")
     if kda >= 4:
         add("good", f"Yüksek KDA {kda:.1f}")
@@ -234,7 +242,7 @@ class LobbyAnalyzer:
     def start(self, lobby: dict[str, Any], platform: str) -> dict[str, Any]:
         game_id = str(lobby.get("game_id") or "")
         for job in self._jobs.values():
-            if job["game_id"] == game_id and job["status"] in ("running", "done"):
+            if job.get("platform") == platform and job["game_id"] == game_id and job["status"] in ("running", "done"):
                 return self._public(job)
 
         players: list[dict[str, Any]] = []
@@ -249,6 +257,8 @@ class LobbyAnalyzer:
                     "champion_icon": p.get("champion_icon"),
                     "is_me": bool(p.get("is_me")),
                     "is_bot": bool(p.get("is_bot")),
+                    "is_recognized": bool(p.get("is_recognized")),
+                    "encounter": p.get("encounter"),
                     "status": "skipped" if p.get("is_bot") or not p.get("puuid") else "pending",
                     "summary": None,
                     "error": None,
@@ -257,9 +267,11 @@ class LobbyAnalyzer:
         job_id = uuid.uuid4().hex[:12]
         job: dict[str, Any] = {
             "job_id": job_id,
+            "platform": platform,
             "game_id": game_id,
             "queue_label": lobby.get("queue_label"),
             "is_preview": bool(lobby.get("is_preview")),
+            "recognized_count": int(lobby.get("recognized_count") or 0),
             "status": "running",
             "error": None,
             "created_at": int(time.time() * 1000),
@@ -327,7 +339,7 @@ class LobbyAnalyzer:
                 raise
             except RiotApiError:
                 continue
-            row = extract_game(match, puuid)
+            row = extract_game(match, puuid, ddragon=self.ddragon)
             if row:
                 games.append(row)
         self._player_cache[puuid] = (time.monotonic(), games)

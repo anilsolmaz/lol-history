@@ -1018,12 +1018,15 @@ def test_migrate_match_participants_disambiguates_arena_duplicates() -> None:
 
 
 def test_lobby_analysis_summary_and_endpoint_guard(tmp_path: Path) -> None:
+    import time
     from app.lobby_analysis import extract_game, summarize_games
 
-    def match(i: int, win: bool, deaths: int) -> dict[str, Any]:
-        me = {"puuid": "P", "teamId": 100, "win": win, "kills": 10, "deaths": deaths, "assists": 5,
-              "championId": 266, "championName": "Aatrox", "teamPosition": "TOP",
-              "totalMinionsKilled": 200, "neutralMinionsKilled": 0, "visionScore": 20,
+    ddragon = FakeDDragon()
+
+    def match(i: int, win: bool, deaths: int, *, puuid: str = "P", champ_id: int = 59, champ_name: str = "JarvanIV") -> dict[str, Any]:
+        me = {"puuid": puuid, "teamId": 100, "win": win, "kills": 10, "deaths": deaths, "assists": 5,
+              "championId": champ_id, "championName": champ_name, "teamPosition": "JUNGLE",
+              "totalMinionsKilled": 180, "neutralMinionsKilled": 20, "visionScore": 25,
               "totalDamageDealtToChampions": 30000, "goldEarned": 12000}
         mate = {"puuid": "Q", "teamId": 100, "kills": 2, "deaths": 2, "assists": 2,
                 "totalDamageDealtToChampions": 10000}
@@ -1031,11 +1034,152 @@ def test_lobby_analysis_summary_and_endpoint_guard(tmp_path: Path) -> None:
                 "info": {"gameDuration": 1800, "queueId": 420, "gameMode": "CLASSIC",
                          "gameCreation": 1000 + i, "participants": [me, mate]}}
 
-    games = [extract_game(match(i, True, 2), "P") for i in range(5)]
+    games = [extract_game(match(i, True, 2), "P", ddragon=ddragon) for i in range(6)]
     assert all(games)
-    sm = summarize_games(games, "Aatrox", 266)
-    assert sm["valid_games"] == 5 and sm["winrate"] == 100 and sm["streak"] == 5
-    kinds = {t["label"] for t in sm["traits"]}
-    assert any("galibiyet serisi" in k for k in kinds)
-    assert any("ana şampiyonu" in k for k in kinds)
+    assert games[0]["champion_name"] == "Jarvan IV"
+    sm = summarize_games(games, "Jarvan IV", 59)
+    assert sm["valid_games"] == 6 and sm["winrate"] == 100 and sm["streak"] == 6
+    labels = {t["label"] for t in sm["traits"]}
+    assert any("galibiyet serisi" in k for k in labels)
+    assert any("Jarvan IV ana şampiyonu" in k for k in labels)
+    assert not any("One-trick eğilimi" in k for k in labels)
     assert extract_game(match(1, True, 1), "nobody") is None
+
+    # API endpoint guard (409 when idle) + live lobby analysis + stale-PUUID fallback + encounter metadata
+    repeat_puuid = "puuid-repeat-enemy"
+
+    class AnalysisRiotClient(FakeRiotClient):
+        async def get_match_ids(self, puuid, region, *, start=0, count=100, end_time=None, start_time=None, priority=False):
+            return [f"NA1_HIST_{puuid}_1", f"NA1_HIST_{puuid}_2"] if puuid in (MY_PUUID, repeat_puuid) else []
+
+        async def get_match(self, match_id: str, region: str, *, priority: bool = False):
+            puuid = repeat_puuid if repeat_puuid in match_id else MY_PUUID
+            return match(1, True, 3, puuid=puuid, champ_id=59, champ_name="JarvanIV")
+
+    settings = Settings(
+        riot_api_key="RGAPI-test-key",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "analysis_api.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=tmp_path / ".env",
+    )
+    active_game = {
+        "gameId": 999111222,
+        "gameQueueConfigId": 420,
+        "gameStartTime": 1_700_000_500_000,
+        "gameLength": 120,
+        "gameMode": "CLASSIC",
+        "participants": [
+            {"puuid": MY_PUUID, "riotId": "JitanX#SFO", "teamId": 100, "championId": 157, "bot": False},
+            {"puuid": repeat_puuid, "riotId": "Nemesis#NA1", "teamId": 200, "championId": 59, "bot": False},
+        ],
+    }
+    fake_riot = AnalysisRiotClient(api_key="RGAPI-test-key", active_game=active_game)
+    app = create_app(
+        settings_override=settings,
+        riot_override=fake_riot,
+        ddragon_override=ddragon,
+        auto_start_sync=False,
+    )
+    with TestClient(app) as client:
+        # Seed a prior match so Nemesis#NA1 is recognized in the live lobby.
+        app.state.db.save_match(
+            _make_match(
+                "NA1_PAST_1",
+                1_700_000_000_000,
+                my_win=True,
+                extra_participants=[_make_player(repeat_puuid, "OldNemesis", "NA1", 200, False, champ_id=103, champ_name="Ahri")],
+            ),
+            MY_PUUID,
+        )
+        # 409 before any live lobby is cached.
+        assert client.post("/api/live/analysis").status_code == 409
+
+        # Populate live cache via /api/live.
+        live_resp = client.get("/api/live?sync=false")
+        assert live_resp.status_code == 200
+        assert live_resp.json()["in_game"] is True
+        assert live_resp.json()["recognized_count"] == 1
+
+        # Start analysis using a stale/unknown puuid (must fall back to primary account).
+        start_resp = client.post("/api/live/analysis?puuid=stale-unknown-puuid")
+        assert start_resp.status_code == 200
+        job = start_resp.json()
+        assert job["platform"] == "na1"
+        assert job["recognized_count"] == 1
+        job_id = job["job_id"]
+
+        for _ in range(40):
+            poll = client.get(f"/api/live/analysis/{job_id}")
+            assert poll.status_code == 200
+            data = poll.json()
+            if data["status"] == "done":
+                break
+            time.sleep(0.05)
+
+        assert data["status"] == "done"
+        by_puuid = {p["puuid"]: p for p in data["players"]}
+        assert by_puuid[repeat_puuid]["is_recognized"] is True
+        assert by_puuid[repeat_puuid]["encounter"] is not None
+        assert by_puuid[repeat_puuid]["encounter"]["next_encounter_number"] == 2
+        assert by_puuid[repeat_puuid]["summary"]["valid_games"] == 2
+        assert by_puuid[repeat_puuid]["summary"]["top_champions"][0]["name"] == "Jarvan IV"
+
+
+def test_recent_matches_repeat_count(tmp_path: Path) -> None:
+    db = Database(tmp_path / "repeat_recent.db")
+    try:
+        repeat_a = "puuid-repeat-a"
+        repeat_b = "puuid-repeat-b"
+        unique_c = "puuid-unique-c"
+        db.save_match(
+            _make_match(
+                "NA1_R1",
+                1_700_000_100_000,
+                extra_participants=[
+                    _make_player(repeat_a, "RepA", "NA1", 200, False),
+                    _make_player(repeat_b, "RepB", "NA1", 100, True),
+                    _make_player("BOT_1", "BotOne", "BOT", 200, False),
+                ],
+            ),
+            MY_PUUID,
+        )
+        db.save_match(
+            _make_match(
+                "NA1_R2",
+                1_700_000_200_000,
+                extra_participants=[
+                    _make_player(repeat_a, "RepA", "NA1", 200, False),
+                    _make_player(repeat_b, "RepB", "NA1", 100, True),
+                    _make_player("BOT_1", "BotOne", "BOT", 200, False),
+                ],
+            ),
+            MY_PUUID,
+        )
+        db.save_match(
+            _make_match(
+                "NA1_R3",
+                1_700_000_300_000,
+                extra_participants=[
+                    _make_player(unique_c, "OnlyOnce", "NA1", 200, False),
+                    _make_player("BOT_1", "BotOne", "BOT", 200, False),
+                ],
+            ),
+            MY_PUUID,
+        )
+        recent = db.get_recent_matches(MY_PUUID, limit=5)
+        counts = {r["match_id"]: r["repeat_count"] for r in recent}
+        assert counts == {
+            "NA1_R3": 0,  # Only BOT_1 repeats, which must be ignored
+            "NA1_R2": 2,  # repeat_a + repeat_b
+            "NA1_R1": 2,  # repeat_a + repeat_b
+        }
+    finally:
+        db.close()

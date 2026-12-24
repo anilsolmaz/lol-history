@@ -344,6 +344,8 @@ def create_app(
         preview: bool = Query(default=False),
     ) -> dict[str, Any]:
         acct = sync_service.resolve_account(puuid)
+        if acct is None and puuid:
+            acct = sync_service.resolve_account(None)
         key = acct["puuid"] if acct else sync_service.my_puuid
         cached = sync_service._live_cache.get(key) if key else None
         lobby = sync_service._preview_cache.get(key) if preview else (cached[1] if cached else None)
