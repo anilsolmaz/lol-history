@@ -1213,3 +1213,104 @@ def test_recent_matches_repeat_count(tmp_path: Path) -> None:
         }
     finally:
         db.close()
+
+
+def test_infer_team_roles_and_aram_exclusion() -> None:
+    from app.roles import infer_team_roles
+
+    team = [
+        {"puuid": "p_sup", "champion_id": 412, "champion_name": "Thresh", "champion_key": "Thresh", "spell1_id": 4, "spell2_id": 3, "team_position": ""},
+        {"puuid": "p_adc", "champion_id": 222, "champion_name": "Jinx", "champion_key": "Jinx", "spell1_id": 4, "spell2_id": 21, "team_position": ""},
+        {"puuid": "p_jg", "champion_id": 59, "champion_name": "Jarvan IV", "champion_key": "JarvanIV", "spell1_id": 4, "spell2_id": 11, "team_position": ""},
+        {"puuid": "p_top", "champion_id": 122, "champion_name": "Darius", "champion_key": "Darius", "spell1_id": 4, "spell2_id": 12, "team_position": ""},
+        {"puuid": "p_mid", "champion_id": 103, "champion_name": "Ahri", "champion_key": "Ahri", "spell1_id": 4, "spell2_id": 14, "team_position": ""},
+    ]
+    infer_team_roles(
+        team,
+        queue_id=420,
+        game_mode="CLASSIC",
+        champ_role_stats={412: {"UTILITY": 10}, 222: {"BOTTOM": 10}, 122: {"TOP": 10}, 103: {"MIDDLE": 10}},
+    )
+    by_p = {e["puuid"]: (e["role"], e["role_estimated"]) for e in team}
+    assert by_p == {
+        "p_top": ("TOP", True),
+        "p_jg": ("JUNGLE", True),
+        "p_mid": ("MIDDLE", True),
+        "p_adc": ("BOTTOM", True),
+        "p_sup": ("UTILITY", True),
+    }
+
+    aram_team = [dict(e) for e in team]
+    infer_team_roles(aram_team, queue_id=450, game_mode="ARAM")
+    assert all(e["role"] == "" and e["role_estimated"] is False for e in aram_team)
+
+
+def test_db_exposes_normalized_roles_and_main_role(tmp_path: Path) -> None:
+    db = Database(tmp_path / "roles_db.db")
+    try:
+        peer = "puuid-role-peer"
+        for i, (their_pos, my_pos) in enumerate([("TOP", "MIDDLE"), ("TOP", "MIDDLE"), ("Invalid", "Invalid")]):
+            p_other = _make_player(peer, "LanePeer", "NA1", 100, True, champ_id=122, champ_name="Darius")
+            p_other["teamPosition"] = their_pos
+            m = _make_match(f"NA1_ROLE_{i}", 1_700_000_000_000 + i * 1000, extra_participants=[p_other])
+            m["info"]["participants"][0]["teamPosition"] = my_pos
+            db.save_match(m, MY_PUUID)
+
+        hist = db.get_player_history_for_puuids([peer], my_puuid=MY_PUUID)[peer]
+        assert hist["main_role"] == "TOP"
+        assert [x["their_position"] for x in hist["matches"]] == ["", "TOP", "TOP"]
+        assert [x["my_position"] for x in hist["matches"]] == ["", "MIDDLE", "MIDDLE"]
+
+        enc = db.get_all_time_encounters(MY_PUUID, min_games=2)["items"][0]
+        assert enc["main_role"] == "TOP"
+
+        recent = db.get_recent_matches(MY_PUUID, limit=3)
+        assert [r["my_position"] for r in recent] == ["", "MIDDLE", "MIDDLE"]
+    finally:
+        db.close()
+
+
+def test_live_api_infers_and_aligns_roles(tmp_path: Path) -> None:
+    ddragon = FakeDDragon()
+    settings = Settings(
+        riot_api_key="RGAPI-test-key",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "live_roles.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=tmp_path / ".env",
+    )
+    # Deliberately scrambled order in Spectator-v5 payload
+    active_game = {
+        "gameId": 888777666,
+        "gameQueueConfigId": 420,
+        "gameStartTime": 1_700_000_500_000,
+        "gameLength": 90,
+        "gameMode": "CLASSIC",
+        "participants": [
+            {"puuid": "b_sup", "riotId": "Sup#NA1", "teamId": 100, "championId": 412, "championName": "Thresh", "spell1Id": 4, "spell2Id": 3, "bot": False},
+            {"puuid": "b_adc", "riotId": "Adc#NA1", "teamId": 100, "championId": 222, "championName": "Jinx", "spell1Id": 4, "spell2Id": 21, "bot": False},
+            {"puuid": "b_jg", "riotId": "Jgl#NA1", "teamId": 100, "championId": 59, "championName": "JarvanIV", "spell1Id": 4, "spell2Id": 11, "bot": False},
+            {"puuid": MY_PUUID, "riotId": "JitanX#SFO", "teamId": 100, "championId": 157, "championName": "Yasuo", "spell1Id": 4, "spell2Id": 14, "bot": False},
+            {"puuid": "b_top", "riotId": "Top#NA1", "teamId": 100, "championId": 122, "championName": "Darius", "spell1Id": 4, "spell2Id": 12, "bot": False},
+        ],
+    }
+    app = create_app(
+        settings_override=settings,
+        riot_override=FakeRiotClient(api_key="RGAPI-test-key", active_game=active_game),
+        ddragon_override=ddragon,
+        auto_start_sync=False,
+    )
+    with TestClient(app) as client:
+        resp = client.get("/api/live?sync=false")
+        assert resp.status_code == 200
+        blue = resp.json()["blue_team"]
+        assert [p["role"] for p in blue] == ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+        assert all(p["role_estimated"] is True for p in blue)
+

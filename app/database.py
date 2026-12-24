@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.constants import QUEUE_GROUPS, get_queue_label
+from app.roles import most_common_role, normalize_role
 from app.scoring import compute_match_scores, get_role_sort_key, get_tag_label
 
 
@@ -995,6 +996,7 @@ class Database:
                     m.is_remake,
                     me.champion_id AS my_champion_id,
                     me.champion_name AS my_champion_name,
+                    me.team_position AS my_position,
                     me.kills AS my_kills,
                     me.deaths AS my_deaths,
                     me.assists AS my_assists,
@@ -1122,7 +1124,7 @@ class Database:
                         "their_deaths": td,
                         "their_assists": ta,
                         "their_riot_id": str(r["their_riot_id"]),
-                        "their_position": str(r["their_position"] or ""),
+                        "their_position": normalize_role(r["their_position"]),
                         "their_cs": tcs,
                         "their_damage": tdmg,
                         "their_gold": int(r["their_gold"] or 0),
@@ -1133,6 +1135,7 @@ class Database:
                         "stats_enriched": enriched,
                         "my_champion_id": int(r["my_champion_id"]),
                         "my_champion_name": str(r["my_champion_name"]),
+                        "my_position": normalize_role(r["my_position"]),
                         "my_kills": int(r["my_kills"]),
                         "my_deaths": int(r["my_deaths"]),
                         "my_assists": int(r["my_assists"]),
@@ -1144,10 +1147,12 @@ class Database:
             n = len(history_items)
             pinfo = players_by_puuid.get(puuid, {})
             cur_riot_id = str(pinfo.get("current_riot_id") or history_items[0]["their_riot_id"])
+            main_role = most_common_role(m["their_position"] for m in history_items)
             result[puuid] = {
                 "puuid": puuid,
                 "current_riot_id": cur_riot_id,
                 "previous_names": prev_names.get(puuid, []),
+                "main_role": main_role,
                 "encounter_count": n,
                 "next_encounter_number": n + 1,
                 "my_wins": my_wins,
@@ -1245,6 +1250,7 @@ class Database:
                     MAX(m.game_creation) AS last_met_at,
                     MIN(m.game_creation) AS first_met_at,
                     GROUP_CONCAT(mp.champion_name, ',') AS champ_list,
+                    GROUP_CONCAT(mp.team_position, ',') AS pos_list,
                     AVG(mp.kills) AS avg_kills,
                     AVG(mp.deaths) AS avg_deaths,
                     AVG(mp.assists) AS avg_assists,
@@ -1299,12 +1305,14 @@ class Database:
             raw_champs = (r["champ_list"] or "").split(",") if r["champ_list"] else []
             champ_counts = Counter(c for c in raw_champs if c).most_common(3)
             top_champs = [name for name, _ in champ_counts]
+            main_role = most_common_role((r["pos_list"] or "").split(","))
 
             items.append(
                 {
                     "puuid": puuid,
                     "current_riot_id": str(r["current_riot_id"]),
                     "previous_names": prev_names,
+                    "main_role": main_role,
                     "total_games": int(r["total_games"]),
                     "my_wins": wins,
                     "my_losses": losses,
@@ -1395,6 +1403,54 @@ class Database:
             "aliases": [dict(a) for a in aliases],
         }
 
+    def get_champion_role_stats(self, champion_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Return empirical role counts {champion_id: {role: count}} from stored matches."""
+        clean = sorted({int(cid) for cid in champion_ids if cid and int(cid) > 0})
+        if not clean:
+            return {}
+        marks = ",".join("?" for _ in clean)
+        out: dict[int, dict[str, int]] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT champion_id, team_position, COUNT(*) AS cnt
+                FROM match_participants
+                WHERE champion_id IN ({marks})
+                  AND team_position IN ('TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY')
+                GROUP BY champion_id, team_position
+                """,
+                clean,
+            ).fetchall()
+        for r in rows:
+            cid = int(r["champion_id"])
+            pos = str(r["team_position"])
+            out.setdefault(cid, {})[pos] = int(r["cnt"] or 0)
+        return out
+
+    def get_player_role_stats(self, puuids: list[str]) -> dict[str, dict[str, int]]:
+        """Return empirical role counts {puuid: {role: count}} from stored matches."""
+        clean = sorted({str(p) for p in puuids if p and not str(p).startswith("BOT")})
+        if not clean:
+            return {}
+        marks = ",".join("?" for _ in clean)
+        out: dict[str, dict[str, int]] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT puuid, team_position, COUNT(*) AS cnt
+                FROM match_participants
+                WHERE puuid IN ({marks})
+                  AND team_position IN ('TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY')
+                GROUP BY puuid, team_position
+                """,
+                clean,
+            ).fetchall()
+        for r in rows:
+            pid = str(r["puuid"])
+            pos = str(r["team_position"])
+            out.setdefault(pid, {})[pos] = int(r["cnt"] or 0)
+        return out
+
     def get_recent_matches(self, my_puuid: str, limit: int = 10) -> list[dict[str, Any]]:
         safe_limit = max(1, min(50, int(limit)))
         with self._lock:
@@ -1403,6 +1459,7 @@ class Database:
                 SELECT m.match_id, m.game_creation, m.game_duration, m.queue_id, m.game_mode,
                        me.win AS my_win, me.team_id AS my_team_id,
                        me.champion_id AS my_champion_id, me.champion_name AS my_champion_name,
+                       me.team_position AS my_position,
                        me.kills AS my_kills, me.deaths AS my_deaths, me.assists AS my_assists,
                        m.is_remake
                 FROM matches m
@@ -1445,6 +1502,7 @@ class Database:
                     "my_team_id": int(r["my_team_id"]),
                     "my_champion_id": int(r["my_champion_id"]),
                     "my_champion_name": str(r["my_champion_name"]),
+                    "my_position": normalize_role(r["my_position"]),
                     "my_kills": int(r["my_kills"]),
                     "my_deaths": int(r["my_deaths"]),
                     "my_assists": int(r["my_assists"]),
@@ -1601,7 +1659,7 @@ class Database:
                 "champion_id": int(p["champion_id"] or 0),
                 "champion_name": str(p["champion_name"] or "Unknown"),
                 "champ_level": int(p.get("champ_level") or 0),
-                "team_position": str(p.get("team_position") or ""),
+                "team_position": normalize_role(p.get("team_position")),
                 "role_label": sc.get("role_label", ""),
                 "kills": int(p["kills"] or 0),
                 "deaths": int(p["deaths"] or 0),

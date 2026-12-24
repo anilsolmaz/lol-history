@@ -130,6 +130,71 @@
     return `<span class="badge ${cls}">${esc(text)}</span>`;
   }
 
+  const ROLE_LABELS_TR = {
+    TOP: 'Top',
+    JUNGLE: 'Jungle',
+    MIDDLE: 'Mid',
+    BOTTOM: 'ADC',
+    UTILITY: 'Support',
+  };
+
+  const ROLE_ALIAS_MAP = {
+    TOP: 'TOP',
+    JUNGLE: 'JUNGLE',
+    JGL: 'JUNGLE',
+    JG: 'JUNGLE',
+    MIDDLE: 'MIDDLE',
+    MID: 'MIDDLE',
+    BOTTOM: 'BOTTOM',
+    BOT: 'BOTTOM',
+    ADC: 'BOTTOM',
+    UTILITY: 'UTILITY',
+    SUP: 'UTILITY',
+    SUPPORT: 'UTILITY',
+  };
+
+  function normalizeRoleCode(raw) {
+    const cleaned = String(raw || '').trim().toUpperCase();
+    return ROLE_ALIAS_MAP[cleaned] || '';
+  }
+
+  function renderRoleIcon(role, { size = 'sm', estimated = false, extraTitle = '' } = {}) {
+    const code = normalizeRoleCode(role);
+    if (!code) return '';
+    const label = ROLE_LABELS_TR[code] || code;
+    const tip = `${estimated ? 'Tahmini Rol' : 'Rol'}: ${label}${extraTitle ? ' · ' + extraTitle : ''}`;
+    let svgBody = '';
+    if (code === 'TOP') {
+      svgBody =
+        '<path d="M4 4h12l-2.6 2.6H6.6v6.8L4 16V4z" fill="currentColor"/>' +
+        '<path d="M20 20H8l2.6-2.6h6.8v-6.8L20 8v12z" fill="currentColor" opacity="0.28"/>' +
+        '<rect x="10.2" y="10.2" width="3.6" height="3.6" rx="0.5" fill="currentColor" opacity="0.28"/>';
+    } else if (code === 'JUNGLE') {
+      svgBody =
+        '<path d="M12 3.2c-1.8 2.4-2.5 5.4-1.8 8.3l1.8 4.4 1.8-4.4c.7-2.9 0-5.9-1.8-8.3z" fill="currentColor"/>' +
+        '<path d="M4.2 8.2c2.8.8 5 3.1 6.1 6.1l.9 2.9-2.8-.8c-2.5-1.1-4.1-4.2-4.2-8.2z" fill="currentColor"/>' +
+        '<path d="M19.8 8.2c-2.8.8-5 3.1-6.1 6.1l-.9 2.9 2.8-.8c2.5-1.1 4.1-4.2 4.2-8.2z" fill="currentColor"/>' +
+        '<path d="M10.4 18.2h3.2L12 21l-1.6-2.8z" fill="currentColor"/>';
+    } else if (code === 'MIDDLE') {
+      svgBody =
+        '<path d="M4 4h8L9.4 6.6H6.6v2.8L4 12V4z" fill="currentColor" opacity="0.28"/>' +
+        '<path d="M20 20h-8l2.6-2.6h2.8v-2.8L20 12v8z" fill="currentColor" opacity="0.28"/>' +
+        '<path d="M17.2 4H20v2.8L6.8 20H4v-2.8L17.2 4z" fill="currentColor"/>';
+    } else if (code === 'BOTTOM') {
+      svgBody =
+        '<path d="M4 4h12l-2.6 2.6H6.6v6.8L4 16V4z" fill="currentColor" opacity="0.28"/>' +
+        '<path d="M20 20H8l2.6-2.6h6.8v-6.8L20 8v12z" fill="currentColor"/>' +
+        '<rect x="10.2" y="10.2" width="3.6" height="3.6" rx="0.5" fill="currentColor" opacity="0.28"/>';
+    } else {
+      svgBody =
+        '<path d="M12 3.8l2.2 2.9L12 9.6 9.8 6.7 12 3.8z" fill="currentColor"/>' +
+        '<path d="M3.2 8.2h6.4l1.1 2.2-3.3 1.4-2.1-1.3-2.1-2.3z" fill="currentColor"/>' +
+        '<path d="M20.8 8.2h-6.4l-1.1 2.2 3.3 1.4 2.1-1.3 2.1-2.3z" fill="currentColor"/>' +
+        '<path d="M12 11.2l3.1 1.4-1.3 4.8L12 20.6l-1.8-3.2-1.3-4.8 3.1-1.4z" fill="currentColor"/>';
+    }
+    return `<span class="role-icon-sq role-${code.toLowerCase()} size-${size}${estimated ? ' is-estimated' : ''}" title="${esc(tip)}" aria-label="${esc(label)}"><svg viewBox="0 0 24 24" aria-hidden="true">${svgBody}</svg></span>`;
+  }
+
   function formatDate(ms) {
     if (!ms) return '—';
     const d = new Date(Number(ms));
@@ -531,6 +596,7 @@
           <td>${relationBadge}</td>
           <td>
             <span class="champ-cell">
+              ${renderRoleIcon(m.their_position, { size: 'sm' })}
               ${m.their_champion_icon ? `<img class="champ-icon-sm" src="${esc(m.their_champion_icon)}" alt="${esc(m.their_champion_display)}" loading="lazy" />` : ''}
               <span>${esc(m.their_champion_display || m.their_champion_name)}</span>
             </span>
@@ -544,6 +610,7 @@
           </td>
           <td>
             <span class="champ-cell">
+              ${renderRoleIcon(m.my_position, { size: 'sm' })}
               ${m.my_champion_icon ? `<img class="champ-icon-sm" src="${esc(m.my_champion_icon)}" alt="${esc(m.my_champion_display)}" loading="lazy" />` : ''}
               <span class="mono" style="color:var(--text-muted)">${esc(myKda)}</span>
             </span>
@@ -692,6 +759,7 @@
       return `
         <div class="${classes.join(' ')}">
           <div class="roster-player">
+            ${renderRoleIcon(p.role, { size: 'sm', estimated: Boolean(p.role_estimated) })}
             ${p.champion_icon ? `<img class="champ-icon-sm" src="${esc(p.champion_icon)}" alt="${esc(p.champion_name)}" />` : ''}
             <div class="roster-names">
               <strong>${esc(p.riot_id)}</strong>
@@ -755,11 +823,6 @@
     return 'low';
   }
 
-  function formatRoleShort(role) {
-    const map = { Top: 'TOP', Jungle: 'JGL', Mid: 'MID', ADC: 'ADC', Support: 'SUP' };
-    return map[role] || '';
-  }
-
   function computeTeamStats(players) {
     const ready = (players || []).filter((p) => p.status === 'done' && p.summary && p.summary.valid_games > 0);
     if (ready.length === 0) {
@@ -785,6 +848,8 @@
         champion_name: p.champion_name || '',
         champion_icon: p.champion_icon || '',
         champion_loading: p.champion_loading || '',
+        role: normalizeRoleCode(p.role || p.team_position),
+        role_estimated: Boolean(p.role_estimated),
         is_me: Boolean(p.is_me),
         is_bot: Boolean(p.is_bot),
         is_recognized: Boolean(p.is_recognized),
@@ -821,7 +886,7 @@
     const wr = sm ? String(sm.winrate ?? '') : '';
     const traitsLen = sm && sm.traits ? sm.traits.length : 0;
     const encN = p.encounter ? p.encounter.next_encounter_number : 0;
-    return `${p.status}|${p.games_fetched || 0}/${p.games_total || 0}|${score}|${kda}|${wr}|${traitsLen}|${encN}|${p.error || ''}`;
+    return `${p.status}|${p.role || ''}:${p.role_estimated ? 1 : 0}|${p.games_fetched || 0}/${p.games_total || 0}|${score}|${kda}|${wr}|${traitsLen}|${encN}|${p.error || ''}`;
   }
 
   function blitzCardClasses(p) {
@@ -834,7 +899,13 @@
   function blitzCardInnerHtml(p) {
     const sm = p.summary;
     const isDone = p.status === 'done' && sm && sm.valid_games > 0;
-    const roleShort = isDone ? formatRoleShort(sm.main_role) : '';
+    const mainCode = isDone ? (sm.main_role_code || normalizeRoleCode(sm.main_role)) : '';
+    const cardRole = normalizeRoleCode(p.role) || mainCode;
+    const cardRoleEstimated = Boolean(p.role_estimated) || (!normalizeRoleCode(p.role) && Boolean(mainCode));
+    const extraRoleNote = (isDone && mainCode && cardRole && mainCode !== cardRole)
+      ? `Ana rolü: ${ROLE_LABELS_TR[mainCode] || mainCode}`
+      : '';
+    const roleIconHtml = renderRoleIcon(cardRole, { size: 'sm', estimated: cardRoleEstimated, extraTitle: extraRoleNote });
     const prevNames = p.encounter?.previous_names?.length
       ? ` (eski: ${p.encounter.previous_names.join(', ')})`
       : '';
@@ -848,7 +919,7 @@
       : `<div class="bcard-score is-skeleton" aria-hidden="true"><strong>--</strong><small>PUAN</small></div>`;
 
     const leftPills = [
-      roleShort ? `<span class="bcard-role">${esc(roleShort)}</span>` : '',
+      roleIconHtml,
       p.is_me ? '<span class="bcard-me">SEN</span>' : '',
       p.encounter
         ? `<button type="button" class="bcard-rec-pill" data-jump-rec="${esc(p.puuid)}" title="Daha önce ${p.encounter.encounter_count} kez karşılaştın (${p.encounter.my_wins}G-${p.encounter.my_losses}M). Detay için tıkla.">↻ ${p.encounter.next_encounter_number}. Maç</button>`
@@ -1208,6 +1279,7 @@
     const recentHtml = recent.length
       ? recent.map((m) => `
           <div class="recent-mini-row" data-score-match="${esc(m.match_id)}" title="10 oyuncu skor tablosunu aç">
+            ${renderRoleIcon(m.my_position, { size: 'sm' })}
             ${m.my_champion_icon ? `<img class="recent-mini-champ" src="${esc(m.my_champion_icon)}" alt="${esc(m.my_champion_display)}" />` : '<span class="recent-mini-champ"></span>'}
             <div class="recent-mini-meta">
               <strong>${esc(m.my_champion_display || m.my_champion_name)} · ${esc(m.queue_label)}${m.repeat_count > 0 ? ` <span class="repeat-flag" title="Bu maçta daha önce karşılaştığın ${m.repeat_count} oyuncu vardı">↻ ${m.repeat_count} tanıdık</span>` : ''}</strong>
@@ -1395,6 +1467,7 @@
           <td>
             <div class="player-cell-main">
               <div class="player-cell-top">
+                ${renderRoleIcon(p.main_role, { size: 'sm', extraTitle: 'En sık oynadığı rol' })}
                 <span class="player-name">${esc(p.current_riot_id)}</span>
                 ${nickBadge}
               </div>
@@ -1476,8 +1549,19 @@
       : '';
     const avgScore = Number(detail.avg_perf_score ?? 0);
     const dmgVal = detail.avg_damage > 0 ? formatNum(detail.avg_damage) : '—';
+    const mainRoleCode = normalizeRoleCode(detail.main_role);
+    const mainRoleHtml = mainRoleCode
+      ? `
+        <div class="perf-stat-pair">
+          <span>Ana Rol</span>
+          ${renderRoleIcon(mainRoleCode, { size: 'sm' })}
+          <strong>${esc(ROLE_LABELS_TR[mainRoleCode] || mainRoleCode)}</strong>
+        </div>
+      `
+      : '';
     const summaryHtml = `
       <div class="player-perf-summary">
+        ${mainRoleHtml}
         <div class="perf-stat-pair">
           <span>Ort. K/D/A</span>
           <strong>${Number(detail.avg_kills ?? 0).toFixed(1)}/${Number(detail.avg_deaths ?? 0).toFixed(1)}/${Number(detail.avg_assists ?? 0).toFixed(1)} (${Number(detail.kda_ratio ?? 0).toFixed(2)})</strong>
@@ -1580,7 +1664,7 @@
         const prevNote = pl.previous_names && pl.previous_names.length
           ? ` · eski: ${esc(pl.previous_names.join(', '))}`
           : '';
-        const roleChip = pl.role_label ? `<span class="sb-role-chip">${esc(pl.role_label)}</span>` : '';
+        const roleChip = renderRoleIcon(pl.team_position || pl.role_label, { size: 'sm' });
         const kdaRatio = pl.is_perfect_kda ? 'Kusursuz' : `${Number(pl.kda_ratio || 0).toFixed(2)} KDA`;
         const kpText = data.stats_enriched || pl.kp_pct > 0 ? ` · %${Number(pl.kp_pct || 0).toFixed(0)} KP` : '';
         const dmgVal = data.stats_enriched ? formatNum(pl.total_damage_dealt_to_champions) : '—';

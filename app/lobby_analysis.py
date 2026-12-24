@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from app.constants import get_region_for_platform
 from app.riot_client import RiotApiError, RiotApiKeyExpiredError
+from app.roles import normalize_role
 from app.scoring import compute_match_scores
 
 logger = logging.getLogger("lol-history.analysis")
@@ -116,8 +117,9 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
             break
 
     champs = Counter(g["champion_name"] for g in played if g["champion_name"])
-    roles = Counter(g["role"] for g in played if g["role"])
-    main_role = ROLE_LABELS.get(roles.most_common(1)[0][0], "") if roles else ""
+    roles = Counter(r for g in played if (r := normalize_role(g["role"])))
+    main_role_code = roles.most_common(1)[0][0] if roles else ""
+    main_role = ROLE_LABELS.get(main_role_code, "") if main_role_code else ""
     cur_games = sum(1 for g in played if g["champion_id"] == current_champion_id or g["champion_name"] == current_champion)
     cur_wins = sum(
         1 for g in played
@@ -205,6 +207,7 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
         "ace_count": ace_count,
         "feed_count": feed_count,
         "main_role": main_role,
+        "main_role_code": main_role_code,
         "cur_wins": cur_wins,
         "champ_wr": champ_wr,
         "kda": round(kda, 2),
@@ -281,6 +284,8 @@ class LobbyAnalyzer:
                     "champion_name": p.get("champion_name"),
                     "champion_icon": p.get("champion_icon"),
                     "champion_loading": champ_loading,
+                    "role": normalize_role(p.get("role") or p.get("team_position")),
+                    "role_estimated": bool(p.get("role_estimated")),
                     "is_me": bool(p.get("is_me")),
                     "is_bot": bool(p.get("is_bot")),
                     "is_recognized": bool(p.get("is_recognized")),
@@ -334,6 +339,9 @@ class LobbyAnalyzer:
                 try:
                     games = await self._load_games(p["puuid"], region, on_progress=on_progress)
                     p["summary"] = summarize_games(games, p["champion_name"] or "", int(p["champion_id"] or 0))
+                    if not p.get("role") and p["summary"].get("main_role_code"):
+                        p["role"] = p["summary"]["main_role_code"]
+                        p["role_estimated"] = True
                     p["status"] = "done"
                 except RiotApiKeyExpiredError as exc:
                     job["status"] = "error"

@@ -2515,3 +2515,55 @@ tr.expanded .chevron {
 
 .live-bar-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .repeat-flag { margin-left: 8px; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 99px; background: rgba(229, 169, 60, 0.18); color: #f3c46c; white-space: nowrap; }
+
+/* Small Square Role Icons */
+.role-icon-sq {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 4px;
+  background: rgba(14, 19, 26, 0.92);
+  border: 1px solid rgba(218, 226, 236, 0.16);
+  color: #d8b366;
+  vertical-align: middle;
+}
+.role-icon-sq.size-sm {
+  width: 18px;
+  height: 18px;
+  padding: 2px;
+}
+.role-icon-sq.size-md {
+  width: 21px;
+  height: 21px;
+  padding: 2.5px;
+}
+.role-icon-sq svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.role-icon-sq.is-estimated {
+  border-style: dashed;
+  border-color: rgba(200, 162, 88, 0.48);
+  background: rgba(14, 19, 26, 0.88);
+}
+.bcard-hero-top .role-icon-sq {
+  width: 20px;
+  height: 20px;
+  padding: 2px;
+  background: rgba(11, 15, 20, 0.86);
+  border-color: rgba(218, 226, 236, 0.24);
+}
+.bcard-hero-top .role-icon-sq.is-estimated {
+  border-color: rgba(200, 162, 88, 0.56);
+}
+.sb-names strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.recent-mini-row .role-icon-sq {
+  margin-right: -2px;
+}

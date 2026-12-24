@@ -12,6 +12,8 @@ from app.constants import PLATFORM_TO_REGION, get_queue_label, get_region_for_pl
 from app.database import Database
 from app.ddragon import DDragonCache
 from app.riot_client import RiotApiClient, RiotApiError, RiotApiKeyExpiredError
+from app.roles import infer_team_roles, normalize_role
+from app.scoring import get_role_sort_key
 
 logger = logging.getLogger(__name__)
 
@@ -892,6 +894,9 @@ class SyncService:
             champ_name_raw = str(p.get("championName") or "")
             champ_info = self.ddragon.by_id(champ_id, champ_name_raw)
             is_me = (not is_bot and puuid == target_puuid)
+            team_position = normalize_role(p.get("teamPosition") or p.get("team_position"))
+            spell1_id = int(p.get("spell1Id") or p.get("spell1_id") or 0)
+            spell2_id = int(p.get("spell2Id") or p.get("spell2_id") or 0)
 
             hist = history_map.get(puuid) if (not is_me and not is_bot) else None
             enriched_hist = None
@@ -907,9 +912,15 @@ class SyncService:
                 "team_id": team_id,
                 "team_label": "Mavi Takım" if team_id == 100 else "Kırmızı Takım",
                 "champion_id": champ_id,
+                "champion_key": champ_info.get("id", ""),
                 "champion_name": champ_info["name"],
                 "champion_icon": champ_info["icon_url"],
                 "champion_loading": champ_info.get("loading_url", ""),
+                "team_position": team_position,
+                "spell1_id": spell1_id,
+                "spell2_id": spell2_id,
+                "role": "",
+                "role_estimated": False,
                 "is_me": is_me,
                 "is_bot": is_bot,
                 "is_recognized": hist is not None,
@@ -924,13 +935,43 @@ class SyncService:
             else:
                 red_team.append(entry)
 
-        sort_key = lambda x: (
+        champ_ids = [int(e["champion_id"]) for e in (*blue_team, *red_team) if e.get("champion_id")]
+        champ_role_stats = self.db.get_champion_role_stats(champ_ids)
+        player_role_stats = self.db.get_player_role_stats([p for p in puuids if p and not p.startswith("BOT")])
+        infer_team_roles(
+            blue_team,
+            queue_id=queue_id,
+            game_mode=game_mode,
+            champ_role_stats=champ_role_stats,
+            player_role_stats=player_role_stats,
+        )
+        infer_team_roles(
+            red_team,
+            queue_id=queue_id,
+            game_mode=game_mode,
+            champ_role_stats=champ_role_stats,
+            player_role_stats=player_role_stats,
+        )
+
+        # Strip transient inference-only fields before returning JSON payload.
+        for e in (*blue_team, *red_team):
+            e.pop("spell1_id", None)
+            e.pop("spell2_id", None)
+            e.pop("champion_key", None)
+
+        fallback_sort = lambda x: (
             0 if x["is_me"] else 1,
             0 if x["is_recognized"] else 1,
             -(x["encounter"]["encounter_count"] if x["encounter"] else 0),
         )
-        blue_team.sort(key=sort_key)
-        red_team.sort(key=sort_key)
+        if len({e["role"] for e in blue_team if e.get("role")}) >= 2:
+            blue_team.sort(key=lambda x: (get_role_sort_key(x["role"]), 0 if x["is_me"] else 1))
+        else:
+            blue_team.sort(key=fallback_sort)
+        if len({e["role"] for e in red_team if e.get("role")}) >= 2:
+            red_team.sort(key=lambda x: (get_role_sort_key(x["role"]), 0 if x["is_me"] else 1))
+        else:
+            red_team.sort(key=fallback_sort)
         recognized.sort(key=lambda x: (x["encounter"]["encounter_count"], x["encounter"]["my_wins"]), reverse=True)
 
         return {
@@ -1070,6 +1111,7 @@ class SyncService:
                 "teamId": p["team_id"],
                 "championId": p["champion_id"],
                 "championName": p["champion_name"],
+                "teamPosition": p.get("team_position") or "",
                 "bot": bool(p["is_bot"]),
             }
             for p in participants
