@@ -879,7 +879,7 @@
           <div class="recent-mini-row" data-score-match="${esc(m.match_id)}" title="10 oyuncu skor tablosunu aç">
             ${m.my_champion_icon ? `<img class="recent-mini-champ" src="${esc(m.my_champion_icon)}" alt="${esc(m.my_champion_display)}" />` : '<span class="recent-mini-champ"></span>'}
             <div class="recent-mini-meta">
-              <strong>${esc(m.my_champion_display || m.my_champion_name)} · ${esc(m.queue_label)}</strong>
+              <strong>${esc(m.my_champion_display || m.my_champion_name)} · ${esc(m.queue_label)}${m.repeat_count > 0 ? ` <span class="repeat-flag" title="Bu maçta daha önce karşılaştığın ${m.repeat_count} oyuncu vardı">↻ ${m.repeat_count} tanıdık</span>` : ''}</strong>
               <span>${esc(formatDateTime(m.game_creation))} · ${esc(formatDuration(m.game_duration))}</span>
             </div>
             <span class="mono" style="font-size:12px;color:var(--text-muted)">${m.my_kills}/${m.my_deaths}/${m.my_assists}</span>

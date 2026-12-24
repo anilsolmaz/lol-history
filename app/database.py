@@ -1412,8 +1412,30 @@ class Database:
                 """,
                 (my_puuid, safe_limit),
             ).fetchall()
+            repeat_counts: dict[str, int] = {}
+            ids = [str(r["match_id"]) for r in rows]
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                for rc in self._conn.execute(
+                    f"""
+                    SELECT p.match_id AS match_id, COUNT(DISTINCT p.puuid) AS n
+                    FROM match_participants p
+                    WHERE p.match_id IN ({marks})
+                      AND p.puuid != ?
+                      AND p.puuid NOT LIKE 'BOT%'
+                      AND EXISTS (
+                        SELECT 1 FROM match_participants q
+                        JOIN match_participants mq ON mq.match_id = q.match_id AND mq.puuid = ?
+                        WHERE q.puuid = p.puuid AND q.match_id != p.match_id
+                      )
+                    GROUP BY p.match_id
+                    """,
+                    (*ids, my_puuid, my_puuid),
+                ).fetchall():
+                    repeat_counts[str(rc["match_id"])] = int(rc["n"])
             return [
                 {
+                    "repeat_count": repeat_counts.get(str(r["match_id"]), 0),
                     "match_id": str(r["match_id"]),
                     "game_creation": int(r["game_creation"]),
                     "game_duration": int(r["game_duration"]),

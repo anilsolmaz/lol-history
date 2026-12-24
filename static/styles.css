@@ -1928,3 +1928,5 @@ tr.expanded .chevron {
 .trait.good { background: var(--win-soft); color: var(--win); border-color: transparent; }
 .trait.bad { background: var(--loss-soft); color: var(--loss); border-color: transparent; }
 .trait.info { color: var(--brass); }
+
+.repeat-flag { margin-left: 8px; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 99px; background: rgba(229, 169, 60, 0.18); color: #f3c46c; white-space: nowrap; }
