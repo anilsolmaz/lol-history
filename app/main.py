@@ -64,7 +64,7 @@ def create_app(
     )
     ddragon = ddragon_override or DDragonCache()
     sync_service = SyncService(settings, db, riot, ddragon)
-    lobby_analyzer = LobbyAnalyzer(riot, ddragon)
+    lobby_analyzer = LobbyAnalyzer(riot, ddragon, db=db)
     should_auto_sync = settings.auto_backfill_on_startup if auto_start_sync is None else auto_start_sync
 
     @asynccontextmanager

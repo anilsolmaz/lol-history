@@ -1,7 +1,9 @@
 """Background analysis of the last N games of every player in a live lobby.
 
-Fetching ~10 games for 10 players takes a while (rate limits), so the work runs
-as a background job that the UI polls; results are rendered once it finishes.
+Fetches matches breadth-first in waves (newest game for every player first,
+then 2nd newest, ...), prioritizes previously-met same-team players, reuses
+enriched SQLite matches and shared match payloads to save Riot API quota, and
+recomputes each player's card summary after every single fetched match.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import logging
 import time
 import uuid
 from collections import Counter
-from typing import Any, Callable
+from typing import Any
 
 from app.constants import get_region_for_platform
 from app.riot_client import RiotApiError, RiotApiKeyExpiredError
@@ -22,8 +24,10 @@ logger = logging.getLogger("lol-history.analysis")
 
 GAMES_PER_PLAYER = 10
 PLAYER_CACHE_TTL_SEC = 30 * 60
+MATCH_CACHE_TTL_SEC = 30 * 60
+MAX_MATCH_CACHE = 400
 MAX_JOBS = 6
-PLAYER_CONCURRENCY = 3
+WAVE_WORKERS = 2
 
 ROLE_LABELS = {
     "TOP": "Top",
@@ -94,7 +98,27 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
     played = [g for g in games if not g["remake"]]
     n = len(played)
     if n == 0:
-        return {"games": len(games), "valid_games": 0, "avg_score": 0.0, "traits": [], "recent": []}
+        return {
+            "games": len(games),
+            "valid_games": 0,
+            "avg_score": 0.0,
+            "traits": [],
+            "recent": [
+                {
+                    "win": g["win"],
+                    "remake": g["remake"],
+                    "champion": g["champion_name"],
+                    "k": g["kills"],
+                    "d": g["deaths"],
+                    "a": g["assists"],
+                    "queue_id": g["queue_id"],
+                    "creation": g["creation"],
+                    "perf_score": round(float(g.get("perf_score") or 5.0), 1),
+                    "perf_tag": str(g.get("perf_tag") or "normal"),
+                }
+                for g in games
+            ],
+        }
 
     wins = sum(1 for g in played if g["win"])
     kills = sum(g["kills"] for g in played)
@@ -154,7 +178,7 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
         add("good", f"Formda {wins}G-{n - wins}M", f"Son {n} maçta %{round(wins / n * 100)} kazanma oranı")
     elif n >= 4 and wins / n <= 0.3:
         add("bad", f"Soğuk {wins}G-{n - wins}M", f"Son {n} maçta %{round(wins / n * 100)} kazanma oranı")
-    if cur_games == 0:
+    if cur_games == 0 and n >= 3:
         add("bad", "İlk Kez Şamp.", f"{current_champion or 'Bu şampiyon'} son {n} maçta hiç oynanmamış")
     elif cur_games >= 5:
         add("good", f"Ana Şamp. {cur_games}/{n}", f"{current_champion}: son {n} maçta {cur_games} oyun, {cur_wins}G")
@@ -171,19 +195,19 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
         add("good", f"{mvp_count}× MVP", f"Son {n} maçta {mvp_count} kez maçın MVP'si")
     if feed_count >= 3:
         add("bad", f"{feed_count}× Feed", f"Son {n} maçta {feed_count} kez düşük performans")
-    if avg_deaths >= 8:
+    if n >= 2 and avg_deaths >= 8:
         add("bad", f"Çok Ölüyor ({avg_deaths:.1f})", f"Maç başı ortalama {avg_deaths:.1f} ölüm")
     elif avg_deaths <= 3 and n >= 4:
         add("good", f"Az Ölüyor ({avg_deaths:.1f})", f"Maç başı ortalama {avg_deaths:.1f} ölüm")
-    if avg_dmg >= 0.27:
+    if n >= 2 and avg_dmg >= 0.27:
         add("good", f"Hasar %{round(avg_dmg * 100)}", f"Takım hasarının ortalama %{round(avg_dmg * 100)}'ini veriyor")
-    if avg_kp >= 0.65:
+    if n >= 2 and avg_kp >= 0.65:
         add("good", f"Katılım %{round(avg_kp * 100)}", f"Yüksek kill katılımı (%{round(avg_kp * 100)})")
     elif avg_kp <= 0.4 and n >= 4:
         add("bad", f"Düşük Katılım %{round(avg_kp * 100)}", f"Düşük kill katılımı (%{round(avg_kp * 100)})")
-    if avg_cs >= 7.5:
+    if n >= 2 and avg_cs >= 7.5:
         add("good", f"{avg_cs} CS/dk", f"Yüksek farm ortalaması ({avg_cs} CS/dk)")
-    if avg_vision >= 1.6:
+    if n >= 2 and avg_vision >= 1.6:
         add("good", f"Vizyon {avg_vision}", f"Yüksek görüş skoru ({avg_vision}/dk)")
     elif avg_vision < 0.5 and n >= 4:
         add("bad", "Düşük Vizyon", f"Çok düşük görüş skoru ({avg_vision}/dk)")
@@ -244,18 +268,39 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
     }
 
 
+def _fetch_priority_key(p: dict[str, Any]) -> tuple[int, int, int, int]:
+    """Order players within each wave: prior same-team -> any recognized -> teammates -> enemies -> self."""
+    return (
+        0 if p.get("met_same_team_before") else 1,
+        0 if p.get("is_recognized") else 1,
+        0 if (p.get("is_my_team") and not p.get("is_me")) else (1 if not p.get("is_my_team") else 2),
+        int(p.get("team_id") or 100),
+    )
+
+
 class LobbyAnalyzer:
-    def __init__(self, riot: Any, ddragon: Any) -> None:
+    def __init__(self, riot: Any, ddragon: Any, db: Any = None) -> None:
         self.riot = riot
         self.ddragon = ddragon
+        self.db = db
         self._jobs: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         # puuid -> (monotonic ts, list of per-game rows newest-first)
         self._player_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        # match_id -> (monotonic ts, raw Riot Match-v5 payload)
+        self._match_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._inflight_matches: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         job = self._jobs.get(job_id)
-        return self._public(job) if job else None
+        if not job:
+            return None
+        out = self._public(job)
+        if job["status"] == "running" and hasattr(self.riot, "get_rate_limit_wait_sec"):
+            out["rate_limit_wait_sec"] = int(self.riot.get_rate_limit_wait_sec() or 0)
+        else:
+            out["rate_limit_wait_sec"] = 0
+        return out
 
     @staticmethod
     def _public(job: dict[str, Any]) -> dict[str, Any]:
@@ -265,7 +310,7 @@ class LobbyAnalyzer:
         game_id = str(lobby.get("game_id") or "")
         for job in self._jobs.values():
             if job.get("platform") == platform and job["game_id"] == game_id and job["status"] in ("running", "done"):
-                return self._public(job)
+                return self.get_job(job["job_id"]) or self._public(job)
 
         players: list[dict[str, Any]] = []
         for p in list(lobby.get("blue_team") or []) + list(lobby.get("red_team") or []):
@@ -275,11 +320,13 @@ class LobbyAnalyzer:
                 if self.ddragon
                 else ""
             )
+            enc = p.get("encounter") or {}
             players.append(
                 {
                     "puuid": p.get("puuid") or "",
                     "riot_id": p.get("riot_id"),
                     "team_id": p.get("team_id"),
+                    "is_my_team": bool(p.get("is_my_team")),
                     "champion_id": p.get("champion_id"),
                     "champion_name": p.get("champion_name"),
                     "champion_icon": p.get("champion_icon"),
@@ -289,6 +336,7 @@ class LobbyAnalyzer:
                     "is_me": bool(p.get("is_me")),
                     "is_bot": bool(p.get("is_bot")),
                     "is_recognized": bool(p.get("is_recognized")),
+                    "met_same_team_before": bool(p.get("met_same_team_before") or int(enc.get("same_team_count") or 0) > 0),
                     "encounter": p.get("encounter"),
                     "status": "skipped" if is_skipped else "pending",
                     "games_fetched": 0,
@@ -297,6 +345,7 @@ class LobbyAnalyzer:
                     "error": None,
                 }
             )
+        pending_count = sum(1 for p in players if p["status"] == "pending")
         job_id = uuid.uuid4().hex[:12]
         job: dict[str, Any] = {
             "job_id": job_id,
@@ -304,12 +353,20 @@ class LobbyAnalyzer:
             "game_id": game_id,
             "queue_label": lobby.get("queue_label"),
             "is_preview": bool(lobby.get("is_preview")),
+            "my_team_id": int(lobby.get("my_team_id") or 100),
             "recognized_count": int(lobby.get("recognized_count") or 0),
+            "same_team_recognized_count": int(lobby.get("same_team_recognized_count") or 0),
             "status": "running",
             "error": None,
             "created_at": int(time.time() * 1000),
-            "total": sum(1 for p in players if p["status"] == "pending"),
+            "total": pending_count,
             "done": 0,
+            "wave": 0,
+            "max_waves": GAMES_PER_PLAYER,
+            "total_games_fetched": 0,
+            "total_games_target": pending_count * GAMES_PER_PLAYER,
+            "queued_requests": 0,
+            "rate_limit_wait_sec": 0,
             "players": players,
         }
         self._jobs[job_id] = job
@@ -320,85 +377,212 @@ class LobbyAnalyzer:
         self._tasks[job_id] = asyncio.create_task(self._run(job, platform))
         return self._public(job)
 
-    async def _run(self, job: dict[str, Any], platform: str) -> None:
-        sem = asyncio.Semaphore(PLAYER_CONCURRENCY)
-        region = get_region_for_platform(platform)
+    async def _fetch_match_cached(self, match_id: str, region: str) -> dict[str, Any]:
+        """Fetch a Match-v5 payload once, reusing TTL cache and deduplicating concurrent requests."""
+        cached = self._match_cache.get(match_id)
+        if cached and time.monotonic() - cached[0] < MATCH_CACHE_TTL_SEC:
+            return cached[1]
 
-        async def work(p: dict[str, Any]) -> None:
-            if p["status"] != "pending":
-                return
-            async with sem:
+        inflight = self._inflight_matches.get(match_id)
+        if inflight is not None:
+            return await inflight
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._inflight_matches[match_id] = fut
+        try:
+            data = await self.riot.get_match(match_id, region, priority=True)
+            self._match_cache[match_id] = (time.monotonic(), data)
+            if len(self._match_cache) > MAX_MATCH_CACHE:
+                oldest = min(self._match_cache, key=lambda k: self._match_cache[k][0])
+                self._match_cache.pop(oldest, None)
+            if not fut.done():
+                fut.set_result(data)
+            return data
+        except BaseException as exc:
+            if not fut.done():
+                fut.set_exception(exc)
+            raise
+        finally:
+            self._inflight_matches.pop(match_id, None)
+
+    async def _run(self, job: dict[str, Any], platform: str) -> None:
+        region = get_region_for_platform(platform)
+        active = [p for p in job["players"] if p["status"] == "pending"]
+        prioritized = sorted(active, key=_fetch_priority_key)
+        player_ids: dict[str, list[str]] = {}
+        player_slots: dict[str, dict[int, dict[str, Any] | None]] = {}
+
+        def sync_totals() -> None:
+            job["total_games_target"] = sum(
+                int(p.get("games_total") or 0)
+                for p in job["players"]
+                if p["status"] not in ("skipped", "error")
+            )
+            job["total_games_fetched"] = sum(
+                int(p.get("games_fetched") or 0)
+                for p in job["players"]
+                if p["status"] not in ("skipped", "error")
+            )
+
+        def recompute_player(p: dict[str, Any], *, cache_if_done: bool = True) -> None:
+            puuid = p["puuid"]
+            slots = player_slots.get(puuid, {})
+            ordered = [slots[i] for i in sorted(slots) if slots[i] is not None]
+            p["games_fetched"] = len(slots)
+            p["summary"] = summarize_games(ordered, p["champion_name"] or "", int(p["champion_id"] or 0))
+            if not p.get("role") and p["summary"].get("main_role_code"):
+                p["role"] = p["summary"]["main_role_code"]
+                p["role_estimated"] = True
+            if p["status"] not in ("done", "error", "skipped") and p["games_fetched"] >= int(p.get("games_total") or 0):
+                p["status"] = "done"
+                job["done"] += 1
+                if cache_if_done:
+                    self._player_cache[puuid] = (time.monotonic(), ordered)
+                    if len(self._player_cache) > 200:
+                        oldest = min(self._player_cache, key=lambda k: self._player_cache[k][0])
+                        self._player_cache.pop(oldest, None)
+            sync_totals()
+
+        try:
+            # Stage 0: Instant completion for players already fresh in _player_cache.
+            need_ids: list[dict[str, Any]] = []
+            now_mono = time.monotonic()
+            for p in prioritized:
+                puuid = p["puuid"]
+                cached = self._player_cache.get(puuid)
+                if cached and now_mono - cached[0] < PLAYER_CACHE_TTL_SEC:
+                    games = cached[1]
+                    p["games_total"] = len(games)
+                    player_slots[puuid] = {i: g for i, g in enumerate(games)}
+                    recompute_player(p, cache_if_done=False)
+                else:
+                    need_ids.append(p)
+
+            # Stage 1: Match ID discovery in priority order (same-team repeat players first).
+            discovered_players: list[dict[str, Any]] = []
+            for p in need_ids:
                 if job["status"] == "error":
                     return
                 p["status"] = "loading"
-
-                def on_progress(fetched: int, total: int) -> None:
-                    p["games_fetched"] = fetched
-                    p["games_total"] = total
-
+                puuid = p["puuid"]
                 try:
-                    games = await self._load_games(p["puuid"], region, on_progress=on_progress)
-                    p["summary"] = summarize_games(games, p["champion_name"] or "", int(p["champion_id"] or 0))
-                    if not p.get("role") and p["summary"].get("main_role_code"):
-                        p["role"] = p["summary"]["main_role_code"]
-                        p["role_estimated"] = True
-                    p["status"] = "done"
+                    ids = await self.riot.get_match_ids(puuid, region, count=GAMES_PER_PLAYER, priority=True)
+                    target_ids = list(ids)[:GAMES_PER_PLAYER]
+                    player_ids[puuid] = target_ids
+                    player_slots[puuid] = {}
+                    p["games_total"] = len(target_ids)
+                    sync_totals()
+                    if not target_ids:
+                        recompute_player(p)
+                    else:
+                        discovered_players.append(p)
                 except RiotApiKeyExpiredError as exc:
                     job["status"] = "error"
                     job["error"] = "Riot API anahtarı geçersiz veya süresi dolmuş."
                     p["status"] = "error"
                     p["error"] = str(exc)
+                    job["done"] += 1
+                    sync_totals()
+                    return
                 except RiotApiError as exc:
                     p["status"] = "error"
                     p["error"] = str(exc)[:160]
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("lobby analysis failed for a player")
-                    p["status"] = "error"
-                    p["error"] = type(exc).__name__
-                finally:
+                    p["games_total"] = 0
                     job["done"] += 1
+                    sync_totals()
 
-        try:
-            await asyncio.gather(*(work(p) for p in job["players"]))
+            # Stage 2: Zero-API-call warm-fill from in-memory match cache & enriched SQLite archive.
+            for p in discovered_players:
+                puuid = p["puuid"]
+                warm_hit = False
+                for k, mid in enumerate(player_ids.get(puuid, [])):
+                    cached_match = self._match_cache.get(mid)
+                    if cached_match and time.monotonic() - cached_match[0] < MATCH_CACHE_TTL_SEC:
+                        player_slots[puuid][k] = extract_game(cached_match[1], puuid, ddragon=self.ddragon)
+                        warm_hit = True
+                    elif self.db is not None and hasattr(self.db, "get_stored_game_for_player"):
+                        stored = await asyncio.to_thread(self.db.get_stored_game_for_player, mid, puuid, self.ddragon)
+                        if stored is not None:
+                            player_slots[puuid][k] = stored
+                            warm_hit = True
+                if warm_hit:
+                    recompute_player(p)
+
+            # Stage 3: Strict breadth-first wave queue (k=0 for all players before k=1, ...).
+            remaining_total = sum(
+                1
+                for p in discovered_players
+                if p["status"] == "loading"
+                for k in range(len(player_ids.get(p["puuid"], [])))
+                if k not in player_slots[p["puuid"]]
+            )
+            job["queued_requests"] = remaining_total
+            max_len = max((len(player_ids.get(p["puuid"], [])) for p in discovered_players), default=0)
+            job["max_waves"] = max_len or GAMES_PER_PLAYER
+
+            abort_error: str | None = None
+            for k in range(max_len):
+                if job["status"] == "error" or abort_error:
+                    break
+                wave_items = [
+                    (p, player_ids[p["puuid"]][k])
+                    for p in discovered_players
+                    if p["status"] == "loading"
+                    and k < len(player_ids.get(p["puuid"], []))
+                    and k not in player_slots[p["puuid"]]
+                ]
+                if not wave_items:
+                    continue
+
+                job["wave"] = k + 1
+                wave_q: asyncio.Queue[tuple[dict[str, Any], str]] = asyncio.Queue()
+                for item in wave_items:
+                    wave_q.put_nowait(item)
+
+                async def wave_worker() -> None:
+                    nonlocal abort_error
+                    while not abort_error:
+                        try:
+                            p_item, mid = wave_q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            return
+                        puuid = p_item["puuid"]
+                        try:
+                            match = await self._fetch_match_cached(mid, region)
+                            row = extract_game(match, puuid, ddragon=self.ddragon)
+                            player_slots[puuid][k] = row
+                        except RiotApiKeyExpiredError as exc:
+                            abort_error = "Riot API anahtarı geçersiz veya süresi dolmuş."
+                            job["status"] = "error"
+                            job["error"] = abort_error
+                            p_item["status"] = "error"
+                            p_item["error"] = str(exc)
+                            job["done"] += 1
+                            sync_totals()
+                            return
+                        except RiotApiError:
+                            player_slots[puuid][k] = None
+                        except Exception:  # noqa: BLE001
+                            logger.exception("lobby analysis failed for match %s", mid)
+                            player_slots[puuid][k] = None
+                        finally:
+                            job["queued_requests"] = max(0, int(job.get("queued_requests") or 0) - 1)
+                            if p_item["status"] == "loading":
+                                recompute_player(p_item)
+
+                worker_count = min(WAVE_WORKERS, len(wave_items))
+                await asyncio.gather(*(wave_worker() for _ in range(worker_count)))
+
+            # Finalize any player whose slots finished cleanly.
+            for p in discovered_players:
+                if p["status"] == "loading" and job["status"] != "error":
+                    recompute_player(p)
+
+            job["queued_requests"] = 0
             if job["status"] == "running":
                 job["status"] = "done"
         except Exception:  # noqa: BLE001
             logger.exception("lobby analysis crashed")
             job["status"] = "error"
             job["error"] = "Analiz beklenmedik şekilde durdu."
-
-    async def _load_games(
-        self,
-        puuid: str,
-        region: str,
-        on_progress: Callable[[int, int], None] | None = None,
-    ) -> list[dict[str, Any]]:
-        cached = self._player_cache.get(puuid)
-        if cached and time.monotonic() - cached[0] < PLAYER_CACHE_TTL_SEC:
-            if on_progress:
-                on_progress(len(cached[1]), max(len(cached[1]), 1))
-            return cached[1]
-        ids = await self.riot.get_match_ids(puuid, region, count=GAMES_PER_PLAYER, priority=True)
-        target_ids = ids[:GAMES_PER_PLAYER]
-        if on_progress:
-            on_progress(0, len(target_ids))
-        games: list[dict[str, Any]] = []
-        for idx, mid in enumerate(target_ids, start=1):
-            try:
-                match = await self.riot.get_match(mid, region, priority=True)
-            except RiotApiKeyExpiredError:
-                raise
-            except RiotApiError:
-                if on_progress:
-                    on_progress(idx, len(target_ids))
-                continue
-            row = extract_game(match, puuid, ddragon=self.ddragon)
-            if row:
-                games.append(row)
-            if on_progress:
-                on_progress(idx, len(target_ids))
-        self._player_cache[puuid] = (time.monotonic(), games)
-        if len(self._player_cache) > 200:
-            oldest = min(self._player_cache, key=lambda k: self._player_cache[k][0])
-            self._player_cache.pop(oldest, None)
-        return games

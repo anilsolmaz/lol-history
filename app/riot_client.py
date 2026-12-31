@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import math
 import time
 import urllib.parse
 from typing import Any, Callable
@@ -50,6 +51,7 @@ class RiotApiClient:
         self._lock = asyncio.Lock()
         self._timestamps: collections.deque[float] = collections.deque()
         self._last_bulk_ts: float = 0.0
+        self._retry_after_until: float = 0.0
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(20.0, connect=10.0),
             headers={"User-Agent": "lol-history-tracker/1.0"},
@@ -58,6 +60,15 @@ class RiotApiClient:
     @property
     def has_api_key(self) -> bool:
         return bool(self._api_key)
+
+    def get_rate_limit_wait_sec(self) -> int:
+        """Return estimated seconds until the next priority Riot API slot opens (0 if ready)."""
+        now = time.monotonic()
+        wait = max(0.0, self._retry_after_until - now)
+        recent_120 = [ts for ts in tuple(self._timestamps) if now - ts < 120.0]
+        if len(recent_120) >= self.per_two_min_limit:
+            wait = max(wait, 120.0 - (now - recent_120[0]) + 0.15)
+        return int(math.ceil(wait)) if wait > 0.25 else 0
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -69,6 +80,10 @@ class RiotApiClient:
                 now = time.monotonic()
                 while self._timestamps and now - self._timestamps[0] >= 120.0:
                     self._timestamps.popleft()
+
+                # Respect any shared server-sent Retry-After pause from a 429 response.
+                if self._retry_after_until > now:
+                    wait_for = max(wait_for, self._retry_after_until - now)
 
                 # Hard 2-minute window safety cap (dev key limit is 100 / 120s).
                 if len(self._timestamps) >= self.per_two_min_limit:
@@ -92,7 +107,7 @@ class RiotApiClient:
                         self._last_bulk_ts = now
                     return
 
-            await asyncio.sleep(min(wait_for, 30.0))
+            await asyncio.sleep(min(wait_for, 5.0))
 
     async def _request_json(
         self,
@@ -145,6 +160,9 @@ class RiotApiClient:
                     wait_sec = max(1, int(retry_raw))
                 except ValueError:
                     wait_sec = 10
+                resume_at = time.monotonic() + wait_sec + 1.0
+                async with self._lock:
+                    self._retry_after_until = max(self._retry_after_until, resume_at)
                 logger.warning("Riot API 429 rate limit hit. Waiting %ss (attempt %d/%d)", wait_sec + 1, attempt, max_attempts)
                 if self._on_rate_limit:
                     self._on_rate_limit(wait_sec + 1)

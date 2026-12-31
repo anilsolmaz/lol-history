@@ -876,6 +876,14 @@ class SyncService:
         red_team: list[dict[str, Any]] = []
         recognized: list[dict[str, Any]] = []
         now_ms = int(time.time() * 1000)
+        my_team_id = next(
+            (
+                int(p.get("teamId") or 100)
+                for p in raw_participants
+                if not bool(p.get("bot")) and str(p.get("puuid") or "") == target_puuid
+            ),
+            100,
+        )
 
         for p in raw_participants:
             puuid = str(p.get("puuid") or "")
@@ -911,6 +919,7 @@ class SyncService:
                 "riot_id": riot_id,
                 "team_id": team_id,
                 "team_label": "Mavi Takım" if team_id == 100 else "Kırmızı Takım",
+                "is_my_team": team_id == my_team_id,
                 "champion_id": champ_id,
                 "champion_key": champ_info.get("id", ""),
                 "champion_name": champ_info["name"],
@@ -924,6 +933,7 @@ class SyncService:
                 "is_me": is_me,
                 "is_bot": is_bot,
                 "is_recognized": hist is not None,
+                "met_same_team_before": bool(hist and int(hist.get("same_team_count") or 0) > 0),
                 "encounter": enriched_hist,
             }
 
@@ -961,6 +971,7 @@ class SyncService:
 
         fallback_sort = lambda x: (
             0 if x["is_me"] else 1,
+            0 if x["met_same_team_before"] else 1,
             0 if x["is_recognized"] else 1,
             -(x["encounter"]["encounter_count"] if x["encounter"] else 0),
         )
@@ -972,12 +983,22 @@ class SyncService:
             red_team.sort(key=lambda x: (get_role_sort_key(x["role"]), 0 if x["is_me"] else 1))
         else:
             red_team.sort(key=fallback_sort)
-        recognized.sort(key=lambda x: (x["encounter"]["encounter_count"], x["encounter"]["my_wins"]), reverse=True)
+        recognized.sort(
+            key=lambda x: (
+                1 if x["encounter"]["same_team_count"] > 0 else 0,
+                1 if x["is_my_team"] else 0,
+                x["encounter"]["same_team_count"],
+                x["encounter"]["encounter_count"],
+                x["encounter"]["my_wins"],
+            ),
+            reverse=True,
+        )
 
         return {
             "in_game": True,
             "is_preview": is_preview,
             "account_puuid": target_puuid,
+            "my_team_id": my_team_id,
             "game_id": str(game_id),
             "queue_id": queue_id,
             "queue_label": get_queue_label(queue_id),
@@ -987,6 +1008,7 @@ class SyncService:
             "preview_match_creation": preview_match_creation,
             "preview_match_result": preview_match_result,
             "recognized_count": len(recognized),
+            "same_team_recognized_count": sum(1 for x in recognized if x["encounter"]["same_team_count"] > 0),
             "recognized_players": recognized,
             "blue_team": blue_team,
             "red_team": red_team,

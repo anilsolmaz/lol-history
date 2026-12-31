@@ -1314,3 +1314,291 @@ def test_live_api_infers_and_aligns_roles(tmp_path: Path) -> None:
         assert [p["role"] for p in blue] == ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
         assert all(p["role_estimated"] is True for p in blue)
 
+
+def test_live_lobby_prioritizes_previous_same_team_players(tmp_path: Path) -> None:
+    settings = Settings(
+        riot_api_key="RGAPI-test-key",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "same_team_prio.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=tmp_path / ".env",
+    )
+    same_team_puuid = "puuid-prev-ally"
+    enemy_only_puuid = "puuid-prev-enemy"
+
+    active_game = {
+        "gameId": 777666555,
+        "gameQueueConfigId": 420,
+        "gameStartTime": 1_700_005_000_000,
+        "gameLength": 150,
+        "gameMode": "CLASSIC",
+        "participants": [
+            {"puuid": MY_PUUID, "riotId": "JitanX#SFO", "teamId": 200, "championId": 157, "bot": False},
+            {"puuid": same_team_puuid, "riotId": "OldAlly#NA1", "teamId": 100, "championId": 59, "bot": False},
+            {"puuid": enemy_only_puuid, "riotId": "OldRival#NA1", "teamId": 200, "championId": 103, "bot": False},
+        ],
+    }
+
+    app = create_app(
+        settings_override=settings,
+        riot_override=FakeRiotClient(api_key="RGAPI-test-key", active_game=active_game),
+        ddragon_override=FakeDDragon(),
+        auto_start_sync=False,
+    )
+    db: Database = app.state.db
+    # 1 prior same-team game with OldAlly (even though now on opposite team).
+    db.save_match(
+        _make_match(
+            "NA1_ALLY_1",
+            1_700_000_100_000,
+            my_team=100,
+            my_win=True,
+            extra_participants=[_make_player(same_team_puuid, "OldAlly", "NA1", team_id=100, win=True, champ_id=59, champ_name="JarvanIV")],
+        ),
+        MY_PUUID,
+    )
+    # 3 prior enemy-only games with OldRival (more total games, but 0 same-team).
+    for i in range(3):
+        db.save_match(
+            _make_match(
+                f"NA1_ENEMY_{i}",
+                1_700_000_200_000 + i * 1000,
+                my_team=100,
+                my_win=True,
+                extra_participants=[_make_player(enemy_only_puuid, "OldRival", "NA1", team_id=200, win=False, champ_id=103, champ_name="Ahri")],
+            ),
+            MY_PUUID,
+        )
+
+    with TestClient(app) as client:
+        resp = client.get("/api/live?sync=false")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["my_team_id"] == 200
+        assert body["recognized_count"] == 2
+        assert body["same_team_recognized_count"] == 1
+
+        all_p = {p["puuid"]: p for p in body["blue_team"] + body["red_team"]}
+        assert all_p[MY_PUUID]["is_my_team"] is True
+        assert all_p[enemy_only_puuid]["is_my_team"] is True
+        assert all_p[enemy_only_puuid]["met_same_team_before"] is False
+        assert all_p[same_team_puuid]["is_my_team"] is False
+        assert all_p[same_team_puuid]["met_same_team_before"] is True
+
+        rec = body["recognized_players"]
+        assert [p["puuid"] for p in rec] == [same_team_puuid, enemy_only_puuid]
+
+
+def test_lobby_analysis_breadth_first_waves_live_updates_and_dedup(tmp_path: Path) -> None:
+    from app.lobby_analysis import LobbyAnalyzer
+
+    ddragon = FakeDDragon()
+    db = Database(tmp_path / "bfs_analysis.db")
+    try:
+        mate_puuid = "puuid-same-team-mate"
+        enemy_puuid = "puuid-enemy-stranger"
+        sqlite_match_id = "NA1_SQLITE_STORED"
+        shared_match_id = "NA1_SHARED_W0"
+
+        def make_full(mid: str, participants: list[dict[str, Any]], creation: int) -> dict[str, Any]:
+            return {
+                "metadata": {"matchId": mid},
+                "info": {
+                    "gameCreation": creation,
+                    "gameDuration": 1800,
+                    "gameEndTimestamp": creation + 1_800_000,
+                    "queueId": 420,
+                    "gameMode": "CLASSIC",
+                    "participants": participants,
+                },
+            }
+
+        # Pre-store an enriched match in SQLite for MY_PUUID so Stage 2 skips Riot API.
+        stored_match = make_full(
+            sqlite_match_id,
+            [
+                _make_rich_participant(MY_PUUID, "JitanX", "SFO", 100, True, champ_id=157, champ_name="Yasuo", pos="MIDDLE", kills=9, deaths=2, assists=7),
+                _make_rich_participant("other-1", "Other1", "NA1", 200, False, champ_id=103, champ_name="Ahri", pos="MIDDLE", kills=2, deaths=7, assists=3),
+            ],
+            1_700_000_900_000,
+        )
+        db.save_match(stored_match, MY_PUUID)
+
+        id_order: list[str] = []
+        fetch_log: list[str] = []
+        match_lists = {
+            mate_puuid: [shared_match_id, "NA1_MATE_W1", "NA1_MATE_W2"],
+            enemy_puuid: [shared_match_id, "NA1_ENEMY_W1", "NA1_ENEMY_W2"],
+            MY_PUUID: [sqlite_match_id, "NA1_ME_W1", "NA1_ME_W2"],
+        }
+
+        shared_payload = make_full(
+            shared_match_id,
+            [
+                _make_rich_participant(mate_puuid, "AllyMate", "NA1", 100, True, champ_id=59, champ_name="JarvanIV", pos="JUNGLE", kills=7, deaths=2, assists=11),
+                _make_rich_participant(enemy_puuid, "EnemyGuy", "NA1", 200, False, champ_id=103, champ_name="Ahri", pos="MIDDLE", kills=3, deaths=6, assists=4),
+            ],
+            1_700_000_800_000,
+        )
+
+        async def run() -> None:
+            w1_reached = asyncio.Event()
+            allow_w1 = asyncio.Event()
+
+            class BfsRiotClient(FakeRiotClient):
+                async def get_match_ids(self, puuid, region, *, start=0, count=100, end_time=None, start_time=None, priority=False):
+                    id_order.append(puuid)
+                    return list(match_lists[puuid])
+
+                async def get_match(self, match_id: str, region: str, *, priority: bool = False):
+                    if match_id.endswith("_W1") and not allow_w1.is_set():
+                        w1_reached.set()
+                        await allow_w1.wait()
+                    fetch_log.append(match_id)
+                    if match_id == shared_match_id:
+                        await asyncio.sleep(0.02)
+                        return shared_payload
+                    owner = (
+                        mate_puuid if "MATE" in match_id
+                        else enemy_puuid if "ENEMY" in match_id
+                        else MY_PUUID
+                    )
+                    return make_full(
+                        match_id,
+                        [
+                            _make_rich_participant(owner, "Owner", "NA1", 100, True, champ_id=157, champ_name="Yasuo", pos="MIDDLE", kills=6, deaths=3, assists=5),
+                            _make_rich_participant("opp-x", "Opp", "NA1", 200, False, champ_id=103, champ_name="Ahri", pos="MIDDLE", kills=3, deaths=6, assists=2),
+                        ],
+                        1_700_000_700_000,
+                    )
+
+            analyzer = LobbyAnalyzer(BfsRiotClient(), ddragon, db=db)
+            lobby = {
+                "game_id": "BFS_GAME_1",
+                "queue_label": "Ranked Solo",
+                "my_team_id": 100,
+                "recognized_count": 1,
+                "same_team_recognized_count": 1,
+                "blue_team": [
+                    {
+                        "puuid": MY_PUUID,
+                        "riot_id": "JitanX#SFO",
+                        "team_id": 100,
+                        "is_my_team": True,
+                        "champion_id": 157,
+                        "champion_name": "Yasuo",
+                        "is_me": True,
+                        "is_bot": False,
+                        "is_recognized": False,
+                        "met_same_team_before": False,
+                    },
+                    {
+                        "puuid": mate_puuid,
+                        "riot_id": "AllyMate#NA1",
+                        "team_id": 100,
+                        "is_my_team": True,
+                        "champion_id": 59,
+                        "champion_name": "Jarvan IV",
+                        "is_me": False,
+                        "is_bot": False,
+                        "is_recognized": True,
+                        "met_same_team_before": True,
+                        "encounter": {"same_team_count": 2, "encounter_count": 2},
+                    },
+                ],
+                "red_team": [
+                    {
+                        "puuid": enemy_puuid,
+                        "riot_id": "EnemyGuy#NA1",
+                        "team_id": 200,
+                        "is_my_team": False,
+                        "champion_id": 103,
+                        "champion_name": "Ahri",
+                        "is_me": False,
+                        "is_bot": False,
+                        "is_recognized": False,
+                        "met_same_team_before": False,
+                    },
+                ],
+            }
+
+            started = analyzer.start(lobby, "na1")
+            job_id = started["job_id"]
+            await asyncio.wait_for(w1_reached.wait(), timeout=3.0)
+
+            mid_job = analyzer.get_job(job_id)
+            assert mid_job is not None
+            assert mid_job["status"] == "running"
+            mid_by_p = {p["puuid"]: p for p in mid_job["players"]}
+            for puuid in (mate_puuid, enemy_puuid, MY_PUUID):
+                assert mid_by_p[puuid]["status"] == "loading"
+                assert mid_by_p[puuid]["games_fetched"] == 1
+                assert mid_by_p[puuid]["summary"] is not None
+                assert mid_by_p[puuid]["summary"]["valid_games"] == 1
+
+            # Wave 1 shared match must have been fetched only once before Wave 2 starts.
+            assert fetch_log == [shared_match_id]
+
+            allow_w1.set()
+            for _ in range(60):
+                final_job = analyzer.get_job(job_id)
+                if final_job and final_job["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+
+            assert final_job is not None and final_job["status"] == "done"
+            assert final_job["total_games_fetched"] == 9
+            assert id_order[0] == mate_puuid
+            assert id_order[-1] == MY_PUUID
+            assert sqlite_match_id not in fetch_log
+            assert fetch_log.count(shared_match_id) == 1
+
+            # Strict wave ordering: W0 (shared) -> all W1 -> all W2.
+            w1_indices = [i for i, mid in enumerate(fetch_log) if mid.endswith("_W1")]
+            w2_indices = [i for i, mid in enumerate(fetch_log) if mid.endswith("_W2")]
+            assert fetch_log[0] == shared_match_id
+            assert max(w1_indices) < min(w2_indices)
+            assert fetch_log[1] == "NA1_MATE_W1"
+            assert fetch_log[w2_indices[0]] == "NA1_MATE_W2"
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_riot_client_rate_limit_wait_sec() -> None:
+    import time
+
+    async def run() -> None:
+        client = RiotApiClient(api_key="RGAPI-test-wait", rate_delay=0.0, per_two_min_limit=2)
+        try:
+            assert client.get_rate_limit_wait_sec() == 0
+
+            # Sliding 120s window saturated -> positive wait returned.
+            now = time.monotonic()
+            client._timestamps.extend([now - 10.0, now - 5.0])
+            window_wait = client.get_rate_limit_wait_sec()
+            assert 105 <= window_wait <= 112
+
+            # Clear window, set server Retry-After gate in future -> positive wait returned.
+            client._timestamps.clear()
+            client._retry_after_until = time.monotonic() + 7.5
+            retry_wait = client.get_rate_limit_wait_sec()
+            assert 7 <= retry_wait <= 9
+
+            # Clear both -> 0.
+            client._retry_after_until = 0.0
+            assert client.get_rate_limit_wait_sec() == 0
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+

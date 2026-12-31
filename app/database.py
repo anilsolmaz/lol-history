@@ -1732,3 +1732,82 @@ class Database:
             "blue_team": _team_summary(blue_players, 100, blue_win),
             "red_team": _team_summary(red_players, 200, red_win),
         }
+
+    def get_stored_game_for_player(
+        self,
+        match_id: str,
+        puuid: str,
+        ddragon: Any = None,
+    ) -> dict[str, Any] | None:
+        """Return an extract_game()-shaped row from SQLite if the match is enriched and includes puuid."""
+        with self._lock:
+            match_row = self._conn.execute(
+                """
+                SELECT match_id, game_creation, game_duration, queue_id, game_mode,
+                       is_remake, stats_enriched
+                FROM matches
+                WHERE match_id = ?
+                """,
+                (match_id,),
+            ).fetchone()
+            if not match_row or not match_row["stats_enriched"]:
+                return None
+
+            raw_parts = self._conn.execute(
+                "SELECT * FROM match_participants WHERE match_id = ?",
+                (match_id,),
+            ).fetchall()
+            if not raw_parts:
+                return None
+
+            parts = [dict(r) for r in raw_parts]
+
+        me = next((p for p in parts if str(p.get("puuid") or "") == puuid), None)
+        if not me:
+            return None
+
+        duration = int(match_row["game_duration"] or 0)
+        remake = bool(match_row["is_remake"])
+        team_id = int(me.get("team_id") or 100)
+        team = [p for p in parts if int(p.get("team_id") or 100) == team_id]
+        team_kills = sum(int(p.get("kills") or 0) for p in team)
+        team_damage = sum(int(p.get("total_damage_dealt_to_champions") or 0) for p in team)
+        k = int(me.get("kills") or 0)
+        d = int(me.get("deaths") or 0)
+        a = int(me.get("assists") or 0)
+        cs = int(me.get("cs") or 0)
+        dmg = int(me.get("total_damage_dealt_to_champions") or 0)
+        mins = max(duration / 60.0, 1.0)
+        champ_id = int(me.get("champion_id") or 0)
+        raw_name = str(me.get("champion_name") or "")
+        champ_name = ddragon.by_id(champ_id, raw_name)["name"] if ddragon is not None else raw_name
+        scores = compute_match_scores(parts, duration, remake, stats_enriched=True)
+        sc = scores.get(puuid) or {}
+        multikill_max = int(me.get("multikill_max") or 0)
+
+        return {
+            "match_id": str(match_row["match_id"]),
+            "queue_id": int(match_row["queue_id"] or 0),
+            "game_mode": match_row["game_mode"],
+            "creation": int(match_row["game_creation"] or 0),
+            "duration": duration,
+            "remake": remake,
+            "win": bool(me.get("win")),
+            "champion_id": champ_id,
+            "champion_name": champ_name,
+            "role": str(me.get("team_position") or ""),
+            "kills": k,
+            "deaths": d,
+            "assists": a,
+            "cs_per_min": round(cs / mins, 1),
+            "vision_per_min": round(int(me.get("vision_score") or 0) / mins, 2),
+            "gold_per_min": round(int(me.get("gold_earned") or 0) / mins),
+            "damage_share": round((dmg / team_damage) if team_damage else 0.0, 3),
+            "kill_participation": round(((k + a) / team_kills) if team_kills else 0.0, 3),
+            "first_blood": False,
+            "multikill_penta": 1 if multikill_max >= 5 else 0,
+            "multikill_quadra": 1 if multikill_max == 4 else 0,
+            "perf_score": float(sc.get("perf_score") or me.get("perf_score") or 5.0),
+            "perf_tag": str(sc.get("perf_tag") or me.get("perf_tag") or "normal"),
+            "perf_rank": int(sc.get("perf_rank") or 0),
+        }

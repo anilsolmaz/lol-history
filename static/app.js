@@ -673,7 +673,7 @@
               ? `<span class="perf-pill ${perfScoreClass(avgScore)}" title="Oyuncunun ortalama performans skoru">Skor ${avgScore.toFixed(1)}</span>`
               : '';
             return `
-              <article class="encounter-alert-card">
+              <article class="encounter-alert-card" data-alert-puuid="${esc(p.puuid)}">
                 <div class="alert-card-head">
                   <div class="alert-player-block">
                     ${p.champion_icon ? `<img class="champ-avatar-lg" src="${esc(p.champion_icon)}" alt="${esc(p.champion_name)}" />` : ''}
@@ -824,26 +824,36 @@
   }
 
   function computeTeamStats(players) {
-    const ready = (players || []).filter((p) => p.status === 'done' && p.summary && p.summary.valid_games > 0);
-    if (ready.length === 0) {
-      return { avgScore: null, avgWr: null, loadedCount: 0 };
+    const withData = (players || []).filter((p) => p.summary && p.summary.valid_games > 0);
+    const doneCount = (players || []).filter((p) => p.status === 'done').length;
+    const totalCount = (players || []).filter((p) => p.status !== 'skipped').length;
+    const gamesFetched = (players || []).reduce((acc, p) => acc + Number(p.games_fetched || 0), 0);
+    const gamesTotal = (players || []).reduce((acc, p) => acc + Number(p.games_total || 0), 0);
+    if (withData.length === 0) {
+      return { avgScore: null, avgWr: null, loadedCount: 0, doneCount, totalCount, gamesFetched, gamesTotal };
     }
-    const avgScore = ready.reduce((acc, p) => acc + Number(p.summary.avg_score || 0), 0) / ready.length;
-    const avgWr = Math.round(ready.reduce((acc, p) => acc + Number(p.summary.winrate || 0), 0) / ready.length);
+    const avgScore = withData.reduce((acc, p) => acc + Number(p.summary.avg_score || 0), 0) / withData.length;
+    const avgWr = Math.round(withData.reduce((acc, p) => acc + Number(p.summary.winrate || 0), 0) / withData.length);
     return {
       avgScore: Math.round(avgScore * 10) / 10,
       avgWr,
-      loadedCount: ready.length,
+      loadedCount: withData.length,
+      doneCount,
+      totalCount,
+      gamesFetched,
+      gamesTotal,
     };
   }
 
   function buildOptimisticBlitzJob(lobby) {
     const mapPlayer = (p) => {
       const skipped = Boolean(p.is_bot || !p.puuid);
+      const enc = p.encounter || {};
       return {
         puuid: p.puuid || '',
         riot_id: p.riot_id || 'Oyuncu',
         team_id: p.team_id,
+        is_my_team: Boolean(p.is_my_team),
         champion_id: p.champion_id,
         champion_name: p.champion_name || '',
         champion_icon: p.champion_icon || '',
@@ -853,6 +863,7 @@
         is_me: Boolean(p.is_me),
         is_bot: Boolean(p.is_bot),
         is_recognized: Boolean(p.is_recognized),
+        met_same_team_before: Boolean(p.met_same_team_before || Number(enc.same_team_count || 0) > 0),
         encounter: p.encounter || null,
         status: skipped ? 'skipped' : 'pending',
         games_fetched: 0,
@@ -865,100 +876,122 @@
       ...(lobby.blue_team || []).map(mapPlayer),
       ...(lobby.red_team || []).map(mapPlayer),
     ];
+    const pendingTotal = players.filter((p) => p.status === 'pending').length;
     return {
       job_id: 'pending:' + String(lobby.game_id || ''),
       game_id: String(lobby.game_id || ''),
       queue_label: lobby.queue_label || '',
       is_preview: Boolean(lobby.is_preview),
+      my_team_id: Number(lobby.my_team_id || 100),
       recognized_count: Number(lobby.recognized_count || 0),
+      same_team_recognized_count: Number(lobby.same_team_recognized_count || 0),
       status: 'running',
       error: null,
-      total: players.filter((p) => p.status === 'pending').length,
+      total: pendingTotal,
       done: 0,
+      wave: 0,
+      max_waves: 10,
+      total_games_fetched: 0,
+      total_games_target: pendingTotal * 10,
+      queued_requests: pendingTotal * 10,
+      rate_limit_wait_sec: 0,
       players,
     };
   }
 
   function blitzCardSig(p) {
     const sm = p.summary;
+    const valid = sm ? Number(sm.valid_games || 0) : 0;
     const score = sm ? Number(sm.avg_score || 0).toFixed(1) : '';
     const kda = sm ? Number(sm.kda || 0).toFixed(2) : '';
     const wr = sm ? String(sm.winrate ?? '') : '';
     const traitsLen = sm && sm.traits ? sm.traits.length : 0;
+    const recentLen = sm && sm.recent ? sm.recent.length : 0;
     const encN = p.encounter ? p.encounter.next_encounter_number : 0;
-    return `${p.status}|${p.role || ''}:${p.role_estimated ? 1 : 0}|${p.games_fetched || 0}/${p.games_total || 0}|${score}|${kda}|${wr}|${traitsLen}|${encN}|${p.error || ''}`;
+    const sameMet = p.met_same_team_before ? 1 : 0;
+    return `${p.status}|${p.role || ''}:${p.role_estimated ? 1 : 0}|${p.games_fetched || 0}/${p.games_total || 0}|${valid}|${score}|${kda}|${wr}|${traitsLen}|${recentLen}|${encN}|${sameMet}|${p.error || ''}`;
   }
 
   function blitzCardClasses(p) {
     const cls = ['bcard', `status-${p.status || 'pending'}`];
     if (p.is_me) cls.push('is-me');
     if (p.is_recognized) cls.push('is-recognized');
+    if (p.met_same_team_before || Number(p.encounter?.same_team_count || 0) > 0) {
+      cls.push('is-same-team-met');
+    }
     return cls.join(' ');
   }
 
-  function blitzCardInnerHtml(p) {
+  function blitzCardParts(p) {
     const sm = p.summary;
-    const isDone = p.status === 'done' && sm && sm.valid_games > 0;
-    const mainCode = isDone ? (sm.main_role_code || normalizeRoleCode(sm.main_role)) : '';
+    const hasGames = Boolean(sm && sm.valid_games > 0);
+    const isDone = p.status === 'done';
+    const isStillLoading = p.status === 'loading' || p.status === 'pending';
+    const total = Math.max(0, Number(p.games_total || 10));
+    const fetched = Math.min(Math.max(total, Number(p.games_fetched || 0)), Math.max(0, Number(p.games_fetched || 0)));
+    const pct = total > 0 ? Math.min(100, Math.round((fetched / total) * 100)) : (isDone ? 100 : 0);
+
+    const mainCode = hasGames ? (sm.main_role_code || normalizeRoleCode(sm.main_role)) : '';
     const cardRole = normalizeRoleCode(p.role) || mainCode;
     const cardRoleEstimated = Boolean(p.role_estimated) || (!normalizeRoleCode(p.role) && Boolean(mainCode));
-    const extraRoleNote = (isDone && mainCode && cardRole && mainCode !== cardRole)
+    const extraRoleNote = (hasGames && mainCode && cardRole && mainCode !== cardRole)
       ? `Ana rolü: ${ROLE_LABELS_TR[mainCode] || mainCode}`
       : '';
     const roleIconHtml = renderRoleIcon(cardRole, { size: 'sm', estimated: cardRoleEstimated, extraTitle: extraRoleNote });
-    const prevNames = p.encounter?.previous_names?.length
-      ? ` (eski: ${p.encounter.previous_names.join(', ')})`
-      : '';
-    const fullNameTitle = `${p.riot_id || ''}${prevNames}`;
-    const champSub = isDone && sm.current_champion_games > 0
-      ? `${p.champion_name} · ${sm.current_champion_games}/${sm.valid_games}`
-      : `${p.champion_name || ''}`;
 
-    const scoreHtml = isDone
-      ? `<div class="bcard-score ${blitzScoreTier(sm.avg_score)}" title="Son ${sm.valid_games} maç ortalama performans puanı (1–10)"><strong>${Number(sm.avg_score || 0).toFixed(1)}</strong><small>PUAN</small></div>`
+    const champSub = isStillLoading && fetched > 0
+      ? `${p.champion_name || ''} · ${fetched}/${total} maç`
+      : hasGames && sm.current_champion_games > 0
+        ? `${p.champion_name} · ${sm.current_champion_games}/${sm.valid_games}`
+        : `${p.champion_name || ''}`;
+
+    const scoreHtml = hasGames
+      ? `<div class="bcard-score ${blitzScoreTier(sm.avg_score)}${!isDone ? ' is-live-updating' : ''}" title="Şu ana kadar incelenen ${sm.valid_games} maçın ortalama puanı (1–10)"><strong>${Number(sm.avg_score || 0).toFixed(1)}</strong><small>PUAN</small></div>`
       : `<div class="bcard-score is-skeleton" aria-hidden="true"><strong>--</strong><small>PUAN</small></div>`;
 
-    const leftPills = [
+    const sameCount = Number(p.encounter?.same_team_count || 0);
+    let recPillHtml = '';
+    if (p.encounter) {
+      if (sameCount > 0) {
+        recPillHtml = `<button type="button" class="bcard-rec-pill is-same-team" data-jump-rec="${esc(p.puuid)}" title="Daha önce ${sameCount} kez AYNI TAKIMDA oynadın (${p.encounter.same_team_wins}G-${p.encounter.same_team_losses}M). Toplam ${p.encounter.encounter_count} maç. Detay için tıkla.">★ ${sameCount}x Takım</button>`;
+      } else {
+        recPillHtml = `<button type="button" class="bcard-rec-pill" data-jump-rec="${esc(p.puuid)}" title="Daha önce ${p.encounter.encounter_count} kez karşılaştın (${p.encounter.my_wins}G-${p.encounter.my_losses}M). Detay için tıkla.">↻ ${p.encounter.next_encounter_number}. Maç</button>`;
+      }
+    }
+
+    const pillsHtml = [
       roleIconHtml,
       p.is_me ? '<span class="bcard-me">SEN</span>' : '',
-      p.encounter
-        ? `<button type="button" class="bcard-rec-pill" data-jump-rec="${esc(p.puuid)}" title="Daha önce ${p.encounter.encounter_count} kez karşılaştın (${p.encounter.my_wins}G-${p.encounter.my_losses}M). Detay için tıkla.">↻ ${p.encounter.next_encounter_number}. Maç</button>`
-        : '',
+      recPillHtml,
     ].filter(Boolean).join('');
 
-    const heroHtml = `
-      <div class="bcard-hero">
-        ${p.champion_loading ? `<img class="bcard-art" src="${esc(p.champion_loading)}" alt="" loading="lazy" onerror="this.remove()" />` : ''}
-        <div class="bcard-hero-scrim" aria-hidden="true"></div>
-        <div class="bcard-hero-top">
-          <div class="bcard-pills">${leftPills}</div>
-          ${scoreHtml}
-        </div>
-        <div class="bcard-hero-bot">
-          ${p.champion_icon ? `<img class="bcard-champ-icon" src="${esc(p.champion_icon)}" alt="${esc(p.champion_name)}" />` : '<span class="bcard-champ-icon placeholder"></span>'}
-          <div class="bcard-ident">
-            <strong title="${esc(fullNameTitle)}">${esc(p.riot_id || 'Oyuncu')}</strong>
-            <span>${esc(champSub)}</span>
-          </div>
-        </div>
-      </div>`;
-
     let bodyHtml = '';
-    if (isDone) {
+    if (hasGames) {
       const kdaNum = Number(sm.kda || 0);
       const kdaCls = blitzKdaClass(kdaNum);
       const wrCls = sm.winrate >= 55 ? 'good' : sm.winrate <= 45 ? 'bad' : '';
       const deathsCls = Number(sm.avg_deaths || 0) >= 7 ? 'd-bad' : '';
-      const dots = (sm.recent || []).slice(0, 10).map((g) => {
+      const recentList = (sm.recent || []).slice(0, 10);
+      const dots = recentList.map((g) => {
         const c = g.remake ? 'rm' : g.win ? 'w' : 'l';
         const scoreTxt = g.perf_score !== undefined ? ` · Puan ${Number(g.perf_score).toFixed(1)}` : '';
         const t = `${g.champion} ${g.k}/${g.d}/${g.a}${g.remake ? ' (remake)' : scoreTxt}`;
         return `<span class="bsq ${c}" title="${esc(t)}"></span>`;
       }).join('');
+      const pendingSlots = isStillLoading && total > recentList.length
+        ? Math.min(10 - recentList.length, total - recentList.length)
+        : 0;
+      const pendingDots = pendingSlots > 0
+        ? '<span class="bsq pending" title="Henüz çekilmedi"></span>'.repeat(pendingSlots)
+        : '';
+
       const compactMetric = sm.main_role === 'Support'
         ? `Viz ${sm.vision_per_min}`
         : `CS ${sm.cs_per_min}`;
       const metricTitle = `Hasar %${sm.damage_share} · Katılım %${sm.kill_participation} · Vizyon ${sm.vision_per_min}/dk · Altın ${sm.gold_per_min}/dk`;
+      const rightChip = isStillLoading
+        ? `<span class="bcard-metric-chip mono bcard-live-count" title="${esc(metricTitle)}">${fetched}/${total}</span>`
+        : `<span class="bcard-metric-chip mono" title="${esc(metricTitle)}">${esc(compactMetric)}</span>`;
 
       const traits = sm.traits || [];
       let tagsHtml = '';
@@ -969,6 +1002,8 @@
         if (rest.length > 0) {
           tagsHtml += `<span class="btag more" title="${esc(rest.map((x) => x.label).join(' · '))}">+${rest.length}</span>`;
         }
+      } else if (isStillLoading) {
+        tagsHtml = `<span class="btag neutral">${fetched}/${total} maç incelendi…</span>`;
       } else if (sm.top_champions && sm.top_champions.length > 0) {
         const top = sm.top_champions[0];
         tagsHtml = `<span class="btag neutral" title="Son ${sm.valid_games} maçta en çok oynanan">En çok: ${esc(top.name)} ×${top.games}</span>`;
@@ -977,33 +1012,28 @@
       }
 
       bodyHtml = `
-        <div class="bcard-body">
-          <div class="bcard-metrics">
-            <div class="bcard-kda-block">
-              <div class="bcard-kda-val ${kdaCls}"><strong>${kdaNum.toFixed(2)}</strong><span>KDA</span></div>
-              <div class="bcard-kda-sub mono">${sm.avg_kills} / <span class="${deathsCls}">${sm.avg_deaths}</span> / ${sm.avg_assists}</div>
-            </div>
-            <div class="bcard-wr-block">
-              <strong class="mono ${wrCls}">%${sm.winrate}</strong>
-              <span class="mono">${sm.wins}G-${sm.losses}M</span>
-            </div>
+        <div class="bcard-metrics">
+          <div class="bcard-kda-block">
+            <div class="bcard-kda-val ${kdaCls}"><strong>${kdaNum.toFixed(2)}</strong><span>KDA</span></div>
+            <div class="bcard-kda-sub mono">${sm.avg_kills} / <span class="${deathsCls}">${sm.avg_deaths}</span> / ${sm.avg_assists}</div>
           </div>
-          <div class="bcard-strip">
-            <div class="bsqs" aria-label="Son 10 maç">${dots}</div>
-            <span class="bcard-metric-chip mono" title="${esc(metricTitle)}">${esc(compactMetric)}</span>
+          <div class="bcard-wr-block">
+            <strong class="mono ${wrCls}">%${sm.winrate}</strong>
+            <span class="mono">${sm.wins}G-${sm.losses}M</span>
           </div>
-          <div class="bcard-tags">${tagsHtml}</div>
-        </div>`;
+        </div>
+        <div class="bcard-strip">
+          <div class="bsqs" aria-label="Son 10 maç">${dots}${pendingDots}</div>
+          ${rightChip}
+        </div>
+        <div class="bcard-tags">${tagsHtml}</div>`;
     } else if (p.status === 'loading') {
-      const total = Math.max(1, Number(p.games_total || 10));
-      const fetched = Math.min(total, Math.max(0, Number(p.games_fetched || 0)));
-      const pct = Math.round((fetched / total) * 100);
       bodyHtml = `
-        <div class="bcard-body bcard-loading">
+        <div class="bcard-loading">
           <div class="bcard-load-head">
             <span class="mini-spinner" aria-hidden="true"></span>
             <span>Maçlar çekiliyor</span>
-            <strong class="mono">${fetched}/${total}</strong>
+            <strong class="mono">${fetched}/${total || 10}</strong>
           </div>
           <div class="bcard-load-track"><div class="bcard-load-fill" style="width:${pct}%"></div></div>
           <div class="bcard-skel-row">
@@ -1017,7 +1047,7 @@
         </div>`;
     } else if (p.status === 'pending') {
       bodyHtml = `
-        <div class="bcard-body bcard-loading is-pending">
+        <div class="bcard-loading is-pending">
           <div class="bcard-load-head">
             <span class="bcard-wait-dot" aria-hidden="true"></span>
             <span>Sırada bekleniyor…</span>
@@ -1033,25 +1063,87 @@
           </div>
         </div>`;
     } else if (p.status === 'skipped') {
-      bodyHtml = `
-        <div class="bcard-body bcard-empty">
-          <span>${p.is_bot ? 'Bot — analiz yok' : 'Gizli profil — analiz yok'}</span>
-        </div>`;
+      bodyHtml = `<div class="bcard-empty"><span>${p.is_bot ? 'Bot — analiz yok' : 'Gizli profil — analiz yok'}</span></div>`;
     } else {
       const msg = p.status === 'error' ? 'Veri alınamadı' : 'Yeterli maç yok';
-      bodyHtml = `
-        <div class="bcard-body bcard-empty" title="${esc(p.error || '')}">
-          <span>${msg}</span>
+      bodyHtml = `<div class="bcard-empty" title="${esc(p.error || '')}"><span>${msg}</span></div>`;
+    }
+
+    return { pillsHtml, scoreHtml, champSub, heroProgPct: pct, heroProgVisible: isStillLoading && total > 0, bodyHtml, hasGames };
+  }
+
+  function renderBlitzCardShell(p, teamCode, idx) {
+    const parts = blitzCardParts(p);
+    const prevNames = p.encounter?.previous_names?.length
+      ? ` (eski: ${p.encounter.previous_names.join(', ')})`
+      : '';
+    const fullNameTitle = `${p.riot_id || ''}${prevNames}`;
+    return `
+      <article class="${blitzCardClasses(p)}" data-slot-key="${teamCode}:${idx}" data-card-sig="${esc(blitzCardSig(p))}" data-has-games="${parts.hasGames ? '1' : '0'}">
+        <div class="bcard-hero">
+          ${p.champion_loading ? `<img class="bcard-art" src="${esc(p.champion_loading)}" alt="" loading="lazy" onerror="this.remove()" />` : ''}
+          <div class="bcard-hero-scrim" aria-hidden="true"></div>
+          <div class="bcard-hero-top">
+            <div class="bcard-pills" data-slot-pills>${parts.pillsHtml}</div>
+            <div data-slot-score>${parts.scoreHtml}</div>
+          </div>
+          <div class="bcard-hero-bot">
+            ${p.champion_icon ? `<img class="bcard-champ-icon" src="${esc(p.champion_icon)}" alt="${esc(p.champion_name)}" />` : '<span class="bcard-champ-icon placeholder"></span>'}
+            <div class="bcard-ident">
+              <strong title="${esc(fullNameTitle)}">${esc(p.riot_id || 'Oyuncu')}</strong>
+              <span data-slot-champsub>${esc(parts.champSub)}</span>
+            </div>
+          </div>
+          <div class="bcard-hero-prog${parts.heroProgVisible ? '' : ' hidden'}" data-slot-heroprog>
+            <div class="bcard-hero-prog-fill" style="width:${parts.heroProgPct}%"></div>
+          </div>
+        </div>
+        <div class="bcard-body" data-slot-body>${parts.bodyHtml}</div>
+      </article>`;
+  }
+
+  function renderSameTeamPriorityBar(recognized) {
+    if (!recognized || recognized.length === 0) return '';
+    const sameTeamMet = recognized.filter((p) => Number(p.encounter?.same_team_count || 0) > 0);
+    const enemyOnly = recognized.filter((p) => Number(p.encounter?.same_team_count || 0) === 0);
+
+    if (sameTeamMet.length > 0) {
+      const chips = sameTeamMet.map((p) => {
+        const enc = p.encounter;
+        const sideText = p.is_my_team ? 'Takımında' : 'Rakipte';
+        return `<button type="button" class="same-team-chip" data-jump-rec="${esc(p.puuid)}">${esc(p.riot_id)} · ${enc.same_team_count}x aynı takım (${enc.same_team_wins}G-${enc.same_team_losses}M) · ${sideText}</button>`;
+      }).join('');
+      const moreEnemy = enemyOnly.length > 0
+        ? `<span class="same-team-more">+${enemyOnly.length} eski rakip</span>`
+        : '';
+      return `
+        <div class="blitz-same-team-bar has-ally" role="status">
+          <span class="blitz-same-team-label">Aynı takımda oynadığın ${sameTeamMet.length} oyuncu:</span>
+          <div class="blitz-same-team-chips">${chips}${moreEnemy}</div>
         </div>`;
     }
 
-    return heroHtml + bodyHtml;
+    const enemyChips = enemyOnly.slice(0, 4).map((p) => {
+      const enc = p.encounter;
+      return `<button type="button" class="same-team-chip is-enemy-only" data-jump-rec="${esc(p.puuid)}">${esc(p.riot_id)} · ${enc.encounter_count}x rakip</button>`;
+    }).join('');
+    const restCount = enemyOnly.length > 4 ? `<span class="same-team-more">+${enemyOnly.length - 4}</span>` : '';
+    return `
+      <div class="blitz-same-team-bar" role="status">
+        <span class="blitz-same-team-label">Aynı takımda oynadığın tanıdık yok · ${enemyOnly.length} eski rakip:</span>
+        <div class="blitz-same-team-chips">${enemyChips}${restCount}</div>
+      </div>`;
   }
 
-  function formatTeamMetaText(stats, totalCount) {
-    if (stats.loadedCount === 0) return `0/${totalCount} hazır`;
-    const prefix = stats.loadedCount < totalCount ? `${stats.loadedCount}/${totalCount} hazır · ` : '';
-    return `${prefix}Ort. ${stats.avgScore.toFixed(1)} Puan · %${stats.avgWr} WR`;
+  function formatTeamMetaText(stats) {
+    if (stats.loadedCount === 0) {
+      return stats.gamesTotal > 0 ? `${stats.gamesFetched}/${stats.gamesTotal} maç` : `0/${stats.totalCount} hazır`;
+    }
+    const base = `Ort. ${stats.avgScore.toFixed(1)} Puan · %${stats.avgWr} WR`;
+    if (stats.gamesTotal > 0 && stats.gamesFetched < stats.gamesTotal) {
+      return `${base} · ${stats.gamesFetched}/${stats.gamesTotal} maç`;
+    }
+    return base;
   }
 
   function formatVsScoreText(stats) {
@@ -1059,15 +1151,26 @@
     return stats.avgScore.toFixed(1);
   }
 
-  function toggleBlitzAlertsDrawer(forceOpen = null) {
+  function toggleBlitzAlertsDrawer(forceOpen = null, targetPuuid = null) {
     const drawer = document.getElementById('blitzAlertsDrawer');
     if (!drawer) return;
     const willOpen = forceOpen === null ? drawer.classList.contains('hidden') : Boolean(forceOpen);
     drawer.classList.toggle('hidden', !willOpen);
     const btn = document.getElementById('blitzRecToggleBtn');
     if (btn) btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    drawer.querySelectorAll('.encounter-alert-card.is-highlighted').forEach((el) => {
+      el.classList.remove('is-highlighted');
+    });
     if (willOpen) {
-      drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const targetCard = targetPuuid
+        ? Array.from(drawer.querySelectorAll('[data-alert-puuid]')).find((el) => el.dataset.alertPuuid === String(targetPuuid))
+        : null;
+      if (targetCard) {
+        targetCard.classList.add('is-highlighted');
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     }
   }
 
@@ -1076,35 +1179,57 @@
     const red = (job.players || []).filter((p) => p.team_id !== 100);
     const blueStats = computeTeamStats(blue);
     const redStats = computeTeamStats(red);
-    const pct = job.total ? Math.round((job.done / job.total) * 100) : 100;
+    const myTeamId = Number(
+      job.my_team_id
+      || (job.players || []).find((p) => p.is_me)?.team_id
+      || 100
+    );
+
+    const gamesTarget = Number(job.total_games_target || 0) || (Number(job.total || 0) * 10);
+    const gamesFetched = Number(job.total_games_fetched || 0)
+      || (job.players || []).reduce((acc, p) => acc + Number(p.games_fetched || 0), 0);
+    const pct = gamesTarget > 0
+      ? Math.min(100, Math.round((gamesFetched / gamesTarget) * 100))
+      : (job.total ? Math.round((job.done / job.total) * 100) : 100);
+
     const recognized = state.lastLobby && String(state.lastLobby.game_id) === String(job.game_id)
       ? (state.lastLobby.recognized_players || [])
       : [];
     const failed = (job.players || []).filter((p) => p.status === 'error').length;
     const isRunning = job.status === 'running';
+    const waitSec = Number(job.rate_limit_wait_sec || 0);
+    const isQueued = isRunning && waitSec > 0;
 
-    const progLabel = isRunning
-      ? `${job.done}/${job.total} oyuncu · %${pct}`
-      : failed > 0
-        ? `Hazır · ${job.done}/${job.total} (${failed} hata)`
-        : `Hazır · ${job.done}/${job.total}`;
+    let progLabel = '';
+    if (isQueued) {
+      progLabel = `⏳ API limit sırası · ${waitSec} sn · ${gamesFetched}/${gamesTarget} maç`;
+    } else if (isRunning) {
+      const wave = Number(job.wave || 0);
+      const maxWaves = Number(job.max_waves || 10);
+      progLabel = wave > 0
+        ? `Tur ${wave}/${maxWaves} · ${gamesFetched}/${gamesTarget} maç`
+        : `Maç listeleri alınıyor…`;
+    } else if (failed > 0) {
+      progLabel = `Hazır · ${job.done}/${job.total} (${failed} hata)`;
+    } else {
+      progLabel = `Hazır · ${job.done}/${job.total} oyuncu`;
+    }
 
     let screen = els.liveContainer.querySelector('.blitz-screen');
     const needsShell = forceShell || !screen || screen.dataset.blitzJob !== String(job.job_id);
 
     if (needsShell) {
-      const renderSlot = (p, teamCode, idx) => `
-        <article class="${blitzCardClasses(p)}" data-slot-key="${teamCode}:${idx}" data-card-sig="${esc(blitzCardSig(p))}">
-          ${blitzCardInnerHtml(p)}
-        </article>`;
-
       const recBtnHtml = recognized.length > 0
         ? `<button type="button" class="btn-rec-toggle" id="blitzRecToggleBtn" aria-expanded="false" aria-controls="blitzAlertsDrawer">↻ ${recognized.length} Tanıdık</button>`
         : '';
 
+      const sameTeamBarHtml = renderSameTeamPriorityBar(recognized);
+
       const alertsDrawerHtml = recognized.length > 0
         ? `<div class="blitz-alerts-drawer hidden" id="blitzAlertsDrawer">${renderRecognizedAlertsHtml(recognized)}</div>`
         : '';
+
+      const myTeamBadge = '<span class="blitz-my-team-tag">SENİN TAKIMIN</span>';
 
       els.liveContainer.innerHTML = `
         <div class="blitz-screen" data-blitz-job="${esc(job.job_id)}">
@@ -1116,21 +1241,25 @@
               ${recBtnHtml}
             </div>
             <div class="blitz-top-right">
-              <div class="blitz-progress ${isRunning ? 'is-running' : 'is-done'}" id="blitzProgressWrap">
+              <div class="blitz-progress ${isQueued ? 'is-queued' : isRunning ? 'is-running' : 'is-done'}" id="blitzProgressWrap">
                 <span class="blitz-prog-text mono" id="blitzProgText">${esc(progLabel)}</span>
                 <div class="blitz-prog-track"><div class="blitz-prog-fill" id="blitzProgFill" style="width:${pct}%"></div></div>
               </div>
               <button type="button" class="btn btn-ghost btn-sm" id="analysisBackBtn">Klasik Lobi</button>
             </div>
           </div>
+          ${sameTeamBarHtml}
           <div class="blitz-error-banner hidden" id="blitzErrorBanner"></div>
           <div class="blitz-team-block blue">
             <div class="blitz-team-head">
-              <span class="blitz-team-label">MAVİ TAKIM</span>
-              <span class="blitz-team-meta mono" id="blitzBlueMeta">${esc(formatTeamMetaText(blueStats, blue.length))}</span>
+              <div class="blitz-team-title-group">
+                <span class="blitz-team-label">MAVİ TAKIM</span>
+                ${myTeamId === 100 ? myTeamBadge : ''}
+              </div>
+              <span class="blitz-team-meta mono" id="blitzBlueMeta">${esc(formatTeamMetaText(blueStats))}</span>
             </div>
             <div class="blitz-grid">
-              ${blue.map((p, i) => renderSlot(p, 100, i)).join('')}
+              ${blue.map((p, i) => renderBlitzCardShell(p, 100, i)).join('')}
             </div>
           </div>
           <div class="blitz-vs-divider" aria-hidden="true">
@@ -1142,11 +1271,14 @@
           </div>
           <div class="blitz-team-block red">
             <div class="blitz-team-head">
-              <span class="blitz-team-label">KIRMIZI TAKIM</span>
-              <span class="blitz-team-meta mono" id="blitzRedMeta">${esc(formatTeamMetaText(redStats, red.length))}</span>
+              <div class="blitz-team-title-group">
+                <span class="blitz-team-label">KIRMIZI TAKIM</span>
+                ${myTeamId !== 100 ? myTeamBadge : ''}
+              </div>
+              <span class="blitz-team-meta mono" id="blitzRedMeta">${esc(formatTeamMetaText(redStats))}</span>
             </div>
             <div class="blitz-grid">
-              ${red.map((p, i) => renderSlot(p, 200, i)).join('')}
+              ${red.map((p, i) => renderBlitzCardShell(p, 200, i)).join('')}
             </div>
           </div>
           ${alertsDrawerHtml}
@@ -1156,14 +1288,16 @@
       document.getElementById('analysisBackBtn')?.addEventListener('click', backToLobby);
       document.getElementById('blitzRecToggleBtn')?.addEventListener('click', () => toggleBlitzAlertsDrawer());
       screen.addEventListener('click', (e) => {
-        if (e.target.closest('[data-jump-rec]')) {
-          toggleBlitzAlertsDrawer(true);
+        const jumpEl = e.target.closest('[data-jump-rec]');
+        if (jumpEl) {
+          toggleBlitzAlertsDrawer(true, jumpEl.dataset.jumpRec || null);
         }
       });
     } else {
       const progWrap = document.getElementById('blitzProgressWrap');
       if (progWrap) {
-        progWrap.classList.toggle('is-running', isRunning);
+        progWrap.classList.toggle('is-queued', isQueued);
+        progWrap.classList.toggle('is-running', isRunning && !isQueued);
         progWrap.classList.toggle('is-done', !isRunning);
       }
       const progText = document.getElementById('blitzProgText');
@@ -1172,25 +1306,43 @@
       if (progFill) progFill.style.width = `${pct}%`;
 
       const blueMeta = document.getElementById('blitzBlueMeta');
-      if (blueMeta) blueMeta.textContent = formatTeamMetaText(blueStats, blue.length);
+      if (blueMeta) blueMeta.textContent = formatTeamMetaText(blueStats);
       const redMeta = document.getElementById('blitzRedMeta');
-      if (redMeta) redMeta.textContent = formatTeamMetaText(redStats, red.length);
+      if (redMeta) redMeta.textContent = formatTeamMetaText(redStats);
       const vsBlue = document.getElementById('blitzVsBlue');
       if (vsBlue) vsBlue.textContent = formatVsScoreText(blueStats);
       const vsRed = document.getElementById('blitzVsRed');
       if (vsRed) vsRed.textContent = formatVsScoreText(redStats);
 
+      // Surgical in-place patch so champion loading portraits never flicker across waves 1..10.
       const patchTeam = (list, teamCode) => {
         list.forEach((p, idx) => {
           const slotEl = screen.querySelector(`[data-slot-key="${teamCode}:${idx}"]`);
           if (!slotEl) return;
           const nextSig = blitzCardSig(p);
           if (slotEl.dataset.cardSig === nextSig) return;
-          const wasPending = slotEl.classList.contains('status-pending') || slotEl.classList.contains('status-loading');
+          const hadGames = slotEl.dataset.hasGames === '1';
+          const parts = blitzCardParts(p);
           slotEl.className = blitzCardClasses(p);
           slotEl.dataset.cardSig = nextSig;
-          slotEl.innerHTML = blitzCardInnerHtml(p);
-          if (wasPending && p.status === 'done') {
+          slotEl.dataset.hasGames = parts.hasGames ? '1' : '0';
+
+          const pillsEl = slotEl.querySelector('[data-slot-pills]');
+          if (pillsEl) pillsEl.innerHTML = parts.pillsHtml;
+          const scoreEl = slotEl.querySelector('[data-slot-score]');
+          if (scoreEl) scoreEl.innerHTML = parts.scoreHtml;
+          const subEl = slotEl.querySelector('[data-slot-champsub]');
+          if (subEl) subEl.textContent = parts.champSub;
+          const heroProg = slotEl.querySelector('[data-slot-heroprog]');
+          if (heroProg) {
+            heroProg.classList.toggle('hidden', !parts.heroProgVisible);
+            const fill = heroProg.querySelector('.bcard-hero-prog-fill');
+            if (fill) fill.style.width = `${parts.heroProgPct}%`;
+          }
+          const bodyEl = slotEl.querySelector('[data-slot-body]');
+          if (bodyEl) bodyEl.innerHTML = parts.bodyHtml;
+
+          if (!hadGames && parts.hasGames) {
             slotEl.classList.add('just-loaded');
           }
         });
@@ -1201,7 +1353,7 @@
 
     const errBanner = document.getElementById('blitzErrorBanner');
     if (errBanner) {
-      if (job.status === 'error' && !(job.players || []).some((p) => p.status === 'done')) {
+      if (job.status === 'error' && !(job.players || []).some((p) => p.status === 'done' || (p.summary && p.summary.valid_games > 0))) {
         errBanner.classList.remove('hidden');
         errBanner.textContent = `Analiz başarısız: ${job.error || 'Bilinmeyen hata'}`;
       } else {

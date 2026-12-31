@@ -2567,3 +2567,140 @@ tr.expanded .chevron {
 .recent-mini-row .role-icon-sq {
   margin-right: -2px;
 }
+
+/* Same-Team Priority Strip & Breadth-First Live Wave Updates */
+.blitz-same-team-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+.blitz-same-team-bar.has-ally {
+  background: rgba(229, 169, 60, 0.08);
+  border-color: rgba(229, 169, 60, 0.34);
+  color: #e8cfa0;
+}
+.blitz-same-team-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.blitz-same-team-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.same-team-chip {
+  appearance: none;
+  border: 1px solid rgba(229, 169, 60, 0.38);
+  background: rgba(229, 169, 60, 0.14);
+  color: #ffd788;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.same-team-chip:hover {
+  background: rgba(229, 169, 60, 0.28);
+  border-color: rgba(229, 169, 60, 0.65);
+}
+.same-team-chip.is-enemy-only {
+  border-color: rgba(218, 226, 236, 0.18);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+}
+.same-team-chip.is-enemy-only:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+}
+.same-team-more {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.blitz-team-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.blitz-my-team-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1.5px 6px;
+  border-radius: 4px;
+  background: rgba(200, 162, 88, 0.16);
+  color: #f2cf7e;
+  border: 1px solid rgba(200, 162, 88, 0.38);
+}
+
+.bcard-rec-pill.is-same-team {
+  background: rgba(56, 184, 124, 0.24);
+  color: #82f0be;
+  border-color: rgba(56, 184, 124, 0.55);
+}
+.bcard-rec-pill.is-same-team:hover {
+  background: rgba(56, 184, 124, 0.36);
+}
+
+.bcard.is-same-team-met {
+  box-shadow: inset 0 0 0 1px rgba(56, 184, 124, 0.55);
+}
+
+.bcard-hero-prog {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  z-index: 2;
+  overflow: hidden;
+  transition: opacity 0.25s ease;
+}
+.bcard-hero-prog.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+.bcard-hero-prog-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--brass), #e2bd6f);
+  transition: width 0.3s ease;
+}
+
+.bcard-score.is-live-updating {
+  opacity: 0.92;
+  border-style: dashed;
+}
+
+.bsq.pending {
+  background: rgba(218, 226, 236, 0.12);
+  opacity: 0.55;
+}
+
+.bcard-live-count {
+  font-size: 10px;
+  color: var(--brass);
+  font-weight: 600;
+}
+
+.blitz-progress.is-queued .blitz-prog-text {
+  color: #f3c46c;
+}
+.blitz-progress.is-queued .blitz-prog-fill {
+  background: linear-gradient(90deg, #d99b38, #f3c46c);
+}
+
+.encounter-alert-card.is-highlighted {
+  border-color: rgba(229, 169, 60, 0.72);
+  box-shadow: 0 0 0 1px rgba(229, 169, 60, 0.35);
+}
