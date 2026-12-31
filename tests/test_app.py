@@ -871,6 +871,8 @@ def test_rich_stats_migration_and_on_demand_match_enrichment(tmp_path: Path) -> 
         assert r1.status_code == 200
         body = r1.json()
         assert body["stats_enriched"] is True
+        assert body["blue_team"]["team_label"] == "Blue Team"
+        assert body["red_team"]["team_label"] == "Red Team"
         assert fetch_count["n"] == 1
 
         all_players = body["blue_team"]["players"] + body["red_team"]["players"]
@@ -1062,8 +1064,8 @@ def test_lobby_analysis_summary_and_endpoint_guard(tmp_path: Path) -> None:
     assert sm["mvp_count"] == 6
     assert sm["main_role"] == "Jungle"
     labels = {t["label"] for t in sm["traits"]}
-    assert "6G Seri" in labels
-    assert "Ana Şamp. 6/6" in labels
+    assert "6W Streak" in labels
+    assert "Main 6/6" in labels
     assert "6× MVP" in labels
     assert not any(k.startswith("OTP:") for k in labels)
     assert all(t.get("detail") for t in sm["traits"])

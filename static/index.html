@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>LoL Karşılaşma &amp; Canlı Lobi Takip — JitanX</title>
-  <meta name="description" content="Kişisel League of Legends kalıcı PUUID oyuncu karşılaşma arşivi ve gerçek zamanlı canlı lobi tarayıcısı." />
+  <title>LoL Encounter &amp; Live Lobby Tracker — JitanX</title>
+  <meta name="description" content="Personal League of Legends persistent PUUID encounter archive and real-time live lobby scanner." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23161b23' stroke='%23c8a258' stroke-width='2'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='700' font-size='13' fill='%23c8a258'%3ELH%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261231v1" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261231v2" />
 </head>
 <body>
   <script defer src="https://anilsolmaz.com/ecosystem-bar.js?v=20261223e3" data-app="lolhistory" data-theme="dark" data-auth-mode="standard"></script>
@@ -20,13 +20,13 @@
           <span class="brand-mark" aria-hidden="true">LH</span>
           <span class="brand-text">
             <strong>LoL History</strong>
-            <span class="brand-sub">Karşılaşma &amp; Lobi Takip</span>
+            <span class="brand-sub">Encounter &amp; Lobby Tracker</span>
           </span>
         </a>
-        <div class="account-tabs-wrap" aria-label="Takip edilen hesaplar">
+        <div class="account-tabs-wrap" aria-label="Tracked accounts">
           <div class="account-tabs" id="accountTabs" role="tablist">
             <div class="account-tab active">
-              <span class="tab-label">Yükleniyor…</span>
+              <span class="tab-label">Loading…</span>
               <span class="account-region">NA1</span>
             </div>
           </div>
@@ -34,8 +34,8 @@
             type="button"
             class="account-add-btn"
             id="addAccountBtn"
-            title="Yeni hesap ekle"
-            aria-label="Yeni hesap ekle"
+            title="Add new account"
+            aria-label="Add new account"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
@@ -43,13 +43,13 @@
       </div>
 
       <div class="topbar-actions">
-        <div class="sync-indicator" id="syncIndicator" title="Arşiv senkronizasyon durumu">
+        <div class="sync-indicator" id="syncIndicator" title="Archive sync status">
           <span class="status-dot" id="syncStatusDot"></span>
-          <span id="syncIndicatorText">Hazır</span>
+          <span id="syncIndicatorText">Ready</span>
         </div>
         <button type="button" class="btn btn-primary" id="refreshAllBtn">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="refreshIcon" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-          <span>Yenile</span>
+          <span>Refresh</span>
         </button>
       </div>
     </div>
@@ -59,8 +59,8 @@
     <!-- API Key Expired / Missing Banner -->
     <section class="alert-banner alert-danger hidden" id="apiKeyBanner" role="alert">
       <div class="alert-banner-copy">
-        <strong>Riot API anahtarı süresi dolmuş veya geçersiz</strong>
-        <span id="apiKeyBannerDetail">Sunucu tarafındaki Riot API anahtarı geçersiz veya yapılandırılmamış. Arşivdeki veriler güvende.</span>
+        <strong>Riot API key expired or invalid</strong>
+        <span id="apiKeyBannerDetail">The server-side Riot API key is invalid or not configured. Your archived data is safe.</span>
       </div>
     </section>
 
@@ -69,9 +69,9 @@
       <div class="sync-progress-head">
         <div class="sync-progress-title">
           <span class="mini-spinner" aria-hidden="true"></span>
-          <span id="syncPhaseLabel">Maç geçmişi taranıyor…</span>
+          <span id="syncPhaseLabel">Scanning match history…</span>
         </div>
-        <div class="sync-progress-meta mono" id="syncProgressMeta">0 / 0 maç</div>
+        <div class="sync-progress-meta mono" id="syncProgressMeta">0 / 0 matches</div>
       </div>
       <div class="progress-track">
         <div class="progress-fill" id="syncProgressFill" style="width: 0%"></div>
@@ -83,57 +83,57 @@
     <section class="section" id="liveSection" aria-labelledby="liveHeading">
       <div class="section-header">
         <div>
-          <h1 class="page-title" id="liveHeading">Canlı Oyun Lobi Tarayıcısı</h1>
-          <p class="section-subtitle" id="liveSubtitle">Spectator-v5 ile aktif maç kontrol edilir ve diğer 9 oyuncu kalıcı PUUID arşivinde taranır.</p>
+          <h1 class="page-title" id="liveHeading">Live Game Lobby Scanner</h1>
+          <p class="section-subtitle" id="liveSubtitle">Checks your active game via Spectator-v5 and scans the other 9 players against your persistent PUUID archive.</p>
         </div>
         <div class="section-controls" id="liveHeaderActions">
-          <button type="button" class="btn btn-ghost hidden" id="exitPreviewBtn">Canlı Moduna Dön</button>
-          <button type="button" class="btn btn-ghost" id="previewLobbyBtn" title="Son arşivlenen maçı canlı lobi gibi simüle et">Son Maç ile Lobi Önizle</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="checkLiveBtn">Lobiyi Kontrol Et</button>
+          <button type="button" class="btn btn-ghost hidden" id="exitPreviewBtn">Back to Live Mode</button>
+          <button type="button" class="btn btn-ghost" id="previewLobbyBtn" title="Simulate the latest archived match as a live lobby">Preview Last Match</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="checkLiveBtn">Check Lobby</button>
         </div>
       </div>
 
       <!-- Preview Mode Notice -->
       <div class="preview-notice hidden" id="previewNotice">
-        <strong>ÖNİZLEME MODU</strong>
-        <span id="previewNoticeText">Gerçek canlı maç değil — son arşivlenen maçtaki diğer oyuncular daha önceki tüm maçlara göre sorgulandı.</span>
+        <strong>PREVIEW MODE</strong>
+        <span id="previewNoticeText">Not a live match — players from your latest archived match were checked against all prior games.</span>
       </div>
 
       <!-- Live Lobby Dynamic Container -->
       <div id="liveContainer" class="live-container">
         <div class="state-panel loading-state">
           <span class="mini-spinner" aria-hidden="true"></span>
-          <span>Canlı maç durumu kontrol ediliyor…</span>
+          <span>Checking live game status…</span>
         </div>
       </div>
     </section>
 
     <!-- Flat Summary Stats Strip -->
-    <section class="stats-strip" id="statsStrip" aria-label="Arşiv Özeti">
+    <section class="stats-strip" id="statsStrip" aria-label="Archive Summary">
       <div class="stat-item">
-        <span class="stat-label">Arşivlenen Maç</span>
+        <span class="stat-label">Archived Matches</span>
         <strong class="stat-value mono" id="statTotalMatches">—</strong>
-        <span class="stat-note" id="statDateRange">Tarih aralığı bekleniyor</span>
+        <span class="stat-note" id="statDateRange">Waiting for date range</span>
       </div>
       <div class="stat-item">
-        <span class="stat-label">Genel Skor</span>
+        <span class="stat-label">Overall Record</span>
         <strong class="stat-value mono" id="statRecord">—</strong>
-        <span class="stat-note" id="statWinRate">Kazanma oranı</span>
+        <span class="stat-note" id="statWinRate">Win rate</span>
       </div>
       <div class="stat-item">
-        <span class="stat-label">Benzersiz Oyuncu</span>
+        <span class="stat-label">Unique Players</span>
         <strong class="stat-value mono" id="statUniquePlayers">—</strong>
-        <span class="stat-note">PUUID ile takip edilen</span>
+        <span class="stat-note">Tracked by PUUID</span>
       </div>
       <div class="stat-item">
-        <span class="stat-label">Tekrar Eden (2+)</span>
+        <span class="stat-label">Repeat Players (2+)</span>
         <strong class="stat-value mono accent-brass" id="statRepeatPlayers">—</strong>
-        <span class="stat-note" id="statMostEncountered">En sık denk gelinen</span>
+        <span class="stat-note" id="statMostEncountered">Most encountered</span>
       </div>
       <div class="stat-item">
-        <span class="stat-label">Nick Değiştirenler</span>
+        <span class="stat-label">Renamed Players</span>
         <strong class="stat-value mono" id="statNickChanged">—</strong>
-        <span class="stat-note">Eski Riot ID kayıtlı</span>
+        <span class="stat-note">Previous Riot IDs tracked</span>
       </div>
     </section>
 
@@ -141,12 +141,12 @@
     <section class="section" id="encountersSection" aria-labelledby="encountersHeading">
       <div class="section-header">
         <div>
-          <h2 class="section-title" id="encountersHeading">Tüm Zamanlar Tekrar Eden Oyuncular</h2>
-          <p class="section-subtitle">Oyuncular nicklerine göre değil değişmeyen PUUID kimliklerine göre eşleştirilir. Eski nick araması desteklenir.</p>
+          <h2 class="section-title" id="encountersHeading">All-Time Repeat Players</h2>
+          <p class="section-subtitle">Players are matched by immutable PUUID rather than current nickname. Searching by previous Riot IDs is supported.</p>
         </div>
         <div class="section-controls">
-          <button type="button" class="btn btn-ghost btn-sm" id="runBackfillBtn" title="Eksik eski maçları tekrar tara">Arşivi Tam Tara</button>
-          <span class="results-count mono" id="resultsCount">0 oyuncu</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="runBackfillBtn" title="Scan for any missing older matches">Full Archive Scan</button>
+          <span class="results-count mono" id="resultsCount">0 players</span>
         </div>
       </div>
 
@@ -158,46 +158,46 @@
             type="search"
             id="searchInput"
             class="search-input"
-            placeholder="Nick, #tag veya eski nick ara… (örn. quetzal, A24medaqu)"
+            placeholder="Search Riot ID, #tag, or previous name… (e.g. quetzal, A24medaqu)"
             autocomplete="off"
           />
         </div>
 
         <div class="select-group">
-          <select id="queueFilterSelect" class="control-select" aria-label="Oyun modu filtresi">
-            <option value="all">Tüm Modlar</option>
+          <select id="queueFilterSelect" class="control-select" aria-label="Game mode filter">
+            <option value="all">All Modes</option>
             <option value="ranked">Ranked (Solo + Flex)</option>
             <option value="ranked_solo">Ranked Solo/Duo</option>
             <option value="ranked_flex">Ranked Flex</option>
             <option value="normal">Normal / Swiftplay</option>
             <option value="aram">ARAM</option>
-            <option value="other">Diğer Modlar</option>
+            <option value="other">Other Modes</option>
           </select>
 
-          <select id="sortSelect" class="control-select" aria-label="Sıralama">
-            <option value="games_desc">En Çok Karşılaşma</option>
-            <option value="recent_desc">Son Karşılaşma</option>
-            <option value="player_score_desc">Oyuncu Skoru (En Yüksek)</option>
-            <option value="player_score_asc">Oyuncu Skoru (En Düşük / Feed)</option>
-            <option value="winrate_desc">Kazanma Oranı (Yüksek)</option>
-            <option value="winrate_asc">Kazanma Oranı (Düşük)</option>
-            <option value="name_asc">Alfabetik (A-Z)</option>
+          <select id="sortSelect" class="control-select" aria-label="Sort order">
+            <option value="games_desc">Most Encounters</option>
+            <option value="recent_desc">Most Recent</option>
+            <option value="player_score_desc">Player Score (Highest)</option>
+            <option value="player_score_asc">Player Score (Lowest / Feed)</option>
+            <option value="winrate_desc">Win Rate (Highest)</option>
+            <option value="winrate_asc">Win Rate (Lowest)</option>
+            <option value="name_asc">Alphabetical (A–Z)</option>
           </select>
         </div>
       </div>
 
-      <div class="filter-chips" id="filterChips" role="group" aria-label="Oyuncu filtreleri">
-        <button type="button" class="chip active" data-filter="all">Tümü</button>
-        <button type="button" class="chip" data-filter="teammate">Takım Arkadaşı</button>
-        <button type="button" class="chip" data-filter="enemy">Rakip</button>
-        <button type="button" class="chip" data-filter="only_teammate">Sadece Takım Ark.</button>
-        <button type="button" class="chip" data-filter="only_enemy">Sadece Rakip</button>
-        <button type="button" class="chip" data-min="3">3+ Maç</button>
-        <button type="button" class="chip" data-min="5">5+ Maç</button>
-        <button type="button" class="chip" data-nick="true">Nick Değiştiren</button>
+      <div class="filter-chips" id="filterChips" role="group" aria-label="Player filters">
+        <button type="button" class="chip active" data-filter="all">All</button>
+        <button type="button" class="chip" data-filter="teammate">Teammate</button>
+        <button type="button" class="chip" data-filter="enemy">Enemy</button>
+        <button type="button" class="chip" data-filter="only_teammate">Teammate Only</button>
+        <button type="button" class="chip" data-filter="only_enemy">Enemy Only</button>
+        <button type="button" class="chip" data-min="3">3+ Games</button>
+        <button type="button" class="chip" data-min="5">5+ Games</button>
+        <button type="button" class="chip" data-nick="true">Renamed</button>
         <label class="inline-toggle" for="includeSingleToggle">
           <input type="checkbox" id="includeSingleToggle" />
-          <span>1 maçlıkları dahil et</span>
+          <span>Include 1-game encounters</span>
         </label>
       </div>
 
@@ -206,33 +206,33 @@
         <table class="encounters-table" id="encountersTable">
           <thead>
             <tr>
-              <th class="col-player">Oyuncu (Riot ID / Eski Nick)</th>
-              <th class="col-num">Karşılaşma</th>
-              <th class="col-score">Oyuncu Skoru</th>
-              <th class="col-record">Skorum (G - M)</th>
-              <th class="col-split">Aynı / Rakip</th>
-              <th class="col-champs">Oynadığı Şampiyonlar</th>
-              <th class="col-date">Son Maç</th>
-              <th class="col-expand" aria-label="Detay"></th>
+              <th class="col-player">Player (Riot ID / Former Name)</th>
+              <th class="col-num">Encounters</th>
+              <th class="col-score">Player Score</th>
+              <th class="col-record">My Record (W - L)</th>
+              <th class="col-split">Ally / Enemy</th>
+              <th class="col-champs">Champions Played</th>
+              <th class="col-date">Last Met</th>
+              <th class="col-expand" aria-label="Details"></th>
             </tr>
           </thead>
           <tbody id="encountersBody">
             <tr>
-              <td colspan="8" class="table-empty">Veriler yükleniyor…</td>
+              <td colspan="8" class="table-empty">Loading data…</td>
             </tr>
           </tbody>
         </table>
       </div>
 
       <div class="pagination-row hidden" id="paginationRow">
-        <button type="button" class="btn btn-secondary btn-sm" id="loadMoreBtn">Daha Fazla Göster</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="loadMoreBtn">Show More</button>
       </div>
     </section>
   </main>
 
   <footer class="footer">
     <div class="footer-inner">
-      <span>LoL History Tracker · Kalıcı PUUID Eşleştirme &amp; SQLite WAL</span>
+      <span>LoL History Tracker · Persistent PUUID Matching &amp; SQLite WAL</span>
       <span class="mono" id="footerMeta">Data Dragon —</span>
     </div>
   </footer>
@@ -242,10 +242,10 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 id="addAccountModalTitle">Yeni Hesap Ekle</h3>
-          <p class="modal-subtitle">Hesap Riot Account-v1 üzerinden doğrulanır ve maç geçmişi yalnızca eksik (yeni) maçlar çekilerek SQLite arşivine eklenir.</p>
+          <h3 id="addAccountModalTitle">Add Account</h3>
+          <p class="modal-subtitle">Verified via Riot Account-v1. Only missing (new) matches are downloaded into the SQLite archive.</p>
         </div>
-        <button type="button" class="modal-close" id="closeAddAccountModal" aria-label="Kapat">&times;</button>
+        <button type="button" class="modal-close" id="closeAddAccountModal" aria-label="Close">&times;</button>
       </div>
 
       <form id="addAccountForm" class="modal-form">
@@ -255,7 +255,7 @@
             <input
               type="text"
               id="addGameName"
-              placeholder="JitanX veya JitanX#TR1"
+              placeholder="JitanX or JitanX#TR1"
               required
               autocomplete="off"
             />
@@ -268,11 +268,11 @@
               autocomplete="off"
             />
           </div>
-          <span class="field-hint">Game Name alanına <code>Isim#TAG</code> yapıştırırsanız otomatik ayrılır.</span>
+          <span class="field-hint">Pasting <code>Name#TAG</code> into Game Name splits it automatically.</span>
         </div>
 
         <div class="form-field">
-          <label for="addPlatform">Sunucu (Platform)</label>
+          <label for="addPlatform">Server (Platform)</label>
           <select id="addPlatform" required>
             <option value="tr1">TR1 (Europe)</option>
             <option value="na1">NA1 (Americas)</option>
@@ -297,8 +297,8 @@
         <div class="form-feedback hidden" id="addAccountFeedback"></div>
 
         <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" id="cancelAddAccountBtn">İptal</button>
-          <button type="submit" class="btn btn-primary" id="saveAddAccountBtn">Doğrula ve Ekle</button>
+          <button type="button" class="btn btn-secondary" id="cancelAddAccountBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="saveAddAccountBtn">Verify &amp; Add</button>
         </div>
       </form>
     </div>
@@ -309,18 +309,18 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 id="removeAccountModalTitle">Hesap Sekmesini Kapat</h3>
-          <p class="modal-subtitle" id="removeAccountCopy">Bu hesap üst sekmeden kaldırılacak.</p>
+          <h3 id="removeAccountModalTitle">Close Account Tab</h3>
+          <p class="modal-subtitle" id="removeAccountCopy">This account will be removed from the top tab bar.</p>
         </div>
-        <button type="button" class="modal-close" id="closeRemoveAccountModal" aria-label="Kapat">&times;</button>
+        <button type="button" class="modal-close" id="closeRemoveAccountModal" aria-label="Close">&times;</button>
       </div>
       <p style="margin:0;font-size:12.5px;color:var(--text-muted)">
-        Veritabanında arşivlenmiş maçlar <strong>silinmez</strong>. İleride aynı hesabı tekrar eklerseniz yalnızca eksik yeni maçlar indirilir.
+        Matches archived in the database are <strong>not deleted</strong>. If you add the same account again later, only missing new matches will be downloaded.
       </p>
       <div class="form-feedback hidden" id="removeAccountFeedback"></div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-secondary" id="cancelRemoveAccountBtn">İptal</button>
-        <button type="button" class="btn btn-danger" id="confirmRemoveAccountBtn">Sekmeyi Kapat</button>
+        <button type="button" class="btn btn-secondary" id="cancelRemoveAccountBtn">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmRemoveAccountBtn">Close Tab</button>
       </div>
     </div>
   </div>
@@ -330,15 +330,15 @@
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <div>
-          <h3 id="matchDetailTitle">Maç Detayı</h3>
-          <div class="scoreboard-meta-bar" id="matchDetailMeta">Yükleniyor…</div>
+          <h3 id="matchDetailTitle">Match Details</h3>
+          <div class="scoreboard-meta-bar" id="matchDetailMeta">Loading…</div>
         </div>
-        <button type="button" class="modal-close" id="closeMatchDetailModal" aria-label="Kapat">&times;</button>
+        <button type="button" class="modal-close" id="closeMatchDetailModal" aria-label="Close">&times;</button>
       </div>
       <div id="matchDetailBody" class="scoreboard-container">
         <div class="state-panel loading-state">
           <span class="mini-spinner" aria-hidden="true"></span>
-          <span>10 oyuncu skorbordu yükleniyor…</span>
+          <span>Loading 10-player scoreboard…</span>
         </div>
       </div>
     </div>
@@ -347,6 +347,6 @@
   <!-- Toast container -->
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261231v1"></script>
+  <script src="/static/app.js?v=20261231v2"></script>
 </body>
 </html>

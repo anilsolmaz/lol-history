@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 def _default_status() -> dict[str, Any]:
     return {
         "state": "idle",  # idle | queued | discovering | backfilling | incremental | completed | api_key_expired | error | unconfigured
-        "phase_label": "Hazır",
+        "phase_label": "Ready",
         "total_discovered": 0,
         "already_stored": 0,
         "fetched_this_run": 0,
@@ -98,7 +98,7 @@ class SyncService:
         if target:
             st = self._status_for(target)
             st["rate_limit_wait_sec"] = int(wait_seconds)
-            st["phase_label"] = f"Rate limit bekleniyor ({wait_seconds} sn)..."
+            st["phase_label"] = f"Waiting on rate limit ({wait_seconds}s)..."
 
     def clear_live_cache(self, puuid: str | None = None) -> None:
         """Clear cached Spectator-v5 responses for one account or all accounts."""
@@ -177,7 +177,7 @@ class SyncService:
         is_queued = puuid in self._backfill_queue
         if is_queued and not is_active and base["state"] in ("idle", "completed"):
             base["state"] = "queued"
-            base["phase_label"] = "Sırada bekliyor..."
+            base["phase_label"] = "Queued..."
         return {
             **base,
             "total_in_db": stats.get("total_matches", 0),
@@ -210,8 +210,8 @@ class SyncService:
             if target:
                 st = self._status_for(target)
                 st["state"] = "unconfigured"
-                st["phase_label"] = "Riot API Key tanımlı değil"
-            raise RiotApiKeyExpiredError("Riot API Key tanımlı değil.", status_code=401)
+                st["phase_label"] = "Riot API key not configured"
+            raise RiotApiKeyExpiredError("Riot API key is not configured.", status_code=401)
 
         acct = self.resolve_account(puuid) if puuid else self.resolve_account()
         if acct and acct["puuid"] and not force_refresh:
@@ -222,7 +222,7 @@ class SyncService:
                 )
                 self._save_account_identity(api_acc, acct["platform"], acct["region"])
             except RiotApiKeyExpiredError:
-                self._mark_key_expired(target_puuid, "Riot API anahtarı geçersiz veya süresi dolmuş.")
+                self._mark_key_expired(target_puuid, "Riot API key is invalid or expired.")
                 raise
             except RiotApiError as exc:
                 logger.warning("Could not refresh identity via PUUID (%s); keeping cached %s", exc, target_puuid)
@@ -239,7 +239,7 @@ class SyncService:
             saved = self._save_account_identity(api_acc, self.settings.riot_platform, self.settings.riot_region)
             return saved["puuid"]
         except RiotApiKeyExpiredError:
-            self._mark_key_expired(self.my_puuid, "Riot API anahtarı geçersiz veya süresi dolmuş.")
+            self._mark_key_expired(self.my_puuid, "Riot API key is invalid or expired.")
             raise
 
     def _save_identity(self, acc: dict[str, Any]) -> None:
@@ -273,7 +273,7 @@ class SyncService:
         if target:
             st = self._status_for(target)
             st["state"] = "api_key_expired"
-            st["phase_label"] = "API Key süresi dolmuş veya geçersiz"
+            st["phase_label"] = "API key expired or invalid"
             st["last_error"] = message
             st["rate_limit_wait_sec"] = 0
 
@@ -303,7 +303,7 @@ class SyncService:
                 st = self._status_for(target)
                 if not (self._active_sync_puuid == target and self._sync_lock.locked()):
                     st["state"] = "queued"
-                    st["phase_label"] = "Sırada bekliyor..."
+                    st["phase_label"] = "Queued..."
                     if force_identity_refresh:
                         st["_force_refresh_nicks"] = True
             enqueued = True
@@ -339,13 +339,13 @@ class SyncService:
         """Validate a Riot ID + platform via Account-v1, save to tracked_accounts, and enqueue diff-only backfill."""
         plat = (platform or "").strip().lower()
         if plat not in PLATFORM_TO_REGION:
-            raise ValueError(f"Desteklenmeyen sunucu/platform: {plat}")
+            raise ValueError(f"Unsupported server/platform: {plat}")
         region = get_region_for_platform(plat)
 
         gn = (game_name or "").strip()
         tl = (tag_line or "").strip().lstrip("#")
         if not gn or not tl:
-            raise ValueError("Game Name ve Tagline alanları zorunludur.")
+            raise ValueError("Game Name and Tagline are required.")
 
         api_acc = await self.riot.get_account_by_riot_id(gn, tl, region, priority=True)
         saved = self._save_account_identity(api_acc, plat, region)
@@ -408,7 +408,7 @@ class SyncService:
                     new_in_page += 1
 
             st["total_discovered"] = len(discovered)
-            st["phase_label"] = f"Maç ID'leri taranıyor... ({len(discovered)} bulundu)"
+            st["phase_label"] = f"Scanning match IDs... ({len(discovered)} found)"
 
             if len(ids) < 100 or new_in_page == 0:
                 break
@@ -446,7 +446,7 @@ class SyncService:
             st.update(
                 {
                     "state": "discovering",
-                    "phase_label": "Maç geçmişi taranıyor...",
+                    "phase_label": "Scanning match history...",
                     "fetched_this_run": 0,
                     "remaining": 0,
                     "progress_pct": 0.0,
@@ -483,9 +483,9 @@ class SyncService:
                         "remaining": len(missing),
                         "progress_pct": round((already / total_disc) * 100, 1) if total_disc else 100.0,
                         "phase_label": (
-                            f"Eksik maçlar indiriliyor... ({already}/{total_disc})"
+                            f"Downloading missing matches... ({already}/{total_disc})"
                             if missing
-                            else "Tüm maçlar güncel"
+                            else "All matches up to date"
                         ),
                     }
                 )
@@ -499,7 +499,7 @@ class SyncService:
                     try:
                         match_json = await self.riot.get_match(match_id, region, priority=False)
                     except RiotApiKeyExpiredError:
-                        self._mark_key_expired(resolved_puuid, "Backfill sırasında API Key süresi doldu.")
+                        self._mark_key_expired(resolved_puuid, "API key expired during backfill.")
                         return {"status": "api_key_expired", "fetched": fetched}
                     except RiotApiError as exc:
                         if exc.status_code == 404:
@@ -527,7 +527,7 @@ class SyncService:
                             "remaining": rem,
                             "progress_pct": pct,
                             "eta_seconds": eta,
-                            "phase_label": f"Eksik maçlar indiriliyor... ({done_count}/{total_disc})",
+                            "phase_label": f"Downloading missing matches... ({done_count}/{total_disc})",
                         }
                     )
 
@@ -549,11 +549,11 @@ class SyncService:
                 )
 
                 finish_ms = int(time.time() * 1000)
-                phase_summary = f"Tamamlandı ({total_disc} maç tarandı, +{fetched} yeni"
+                phase_summary = f"Completed ({total_disc} scanned, +{fetched} new"
                 if enriched_count:
-                    phase_summary += f", {enriched_count} maç detaylandırıldı"
+                    phase_summary += f", {enriched_count} enriched"
                 if renamed_count:
-                    phase_summary += f", {renamed_count} nick güncellendi"
+                    phase_summary += f", {renamed_count} renamed"
                 phase_summary += ")"
 
                 st.update(
@@ -582,12 +582,12 @@ class SyncService:
                 return {"status": "api_key_expired", "error": str(exc)}
             except asyncio.CancelledError:
                 st["state"] = "idle"
-                st["phase_label"] = "Durduruldu"
+                st["phase_label"] = "Stopped"
                 raise
             except Exception as exc:
                 logger.exception("Backfill failed for %s", target_puuid)
                 st["state"] = "error"
-                st["phase_label"] = f"Hata: {exc}"
+                st["phase_label"] = f"Error: {exc}"
                 st["last_error"] = str(exc)
                 return {"status": "error", "error": str(exc)}
             finally:
@@ -617,7 +617,7 @@ class SyncService:
                 "total_discovered": total,
                 "remaining": total,
                 "progress_pct": 0.0,
-                "phase_label": f"Detaylı maç istatistikleri tamamlanıyor... (0/{total})",
+                "phase_label": f"Enriching detailed match stats... (0/{total})",
             }
         )
 
@@ -628,7 +628,7 @@ class SyncService:
             try:
                 match_json = await self.riot.get_match(match_id, region, priority=False)
             except RiotApiKeyExpiredError:
-                self._mark_key_expired(target_puuid, "Maç detayları çekilirken API Key süresi doldu.")
+                self._mark_key_expired(target_puuid, "API key expired while fetching match details.")
                 break
             except RiotApiError as exc:
                 logger.warning("Skipping stats enrichment for %s: %s", match_id, exc)
@@ -648,7 +648,7 @@ class SyncService:
                     "progress_pct": round((idx / total) * 100, 1),
                     "eta_seconds": eta,
                     "rate_limit_wait_sec": 0,
-                    "phase_label": f"Detaylı maç istatistikleri tamamlanıyor... ({idx}/{total})",
+                    "phase_label": f"Enriching detailed match stats... ({idx}/{total})",
                 }
             )
 
@@ -735,11 +735,11 @@ class SyncService:
                 break
             other_puuid = str(item["puuid"])
             cur_id = str(item["current_riot_id"])
-            st["phase_label"] = f"Tekrar eden oyuncuların güncel nickleri kontrol ediliyor... ({idx}/{total})"
+            st["phase_label"] = f"Checking repeat players' current Riot IDs... ({idx}/{total})"
             try:
                 acc = await self.riot.get_account_by_puuid(other_puuid, region, priority=False)
             except RiotApiKeyExpiredError:
-                self._mark_key_expired(puuid, "Nick güncellemesi sırasında API Key süresi doldu.")
+                self._mark_key_expired(puuid, "API key expired while refreshing Riot IDs.")
                 break
             except RiotApiError as exc:
                 logger.warning("Skipping identity refresh for %s: %s", other_puuid[:12], exc)
@@ -760,7 +760,7 @@ class SyncService:
     async def run_incremental_sync(self, puuid: str | None = None) -> dict[str, Any]:
         """Fetch only newest matches not yet stored in SQLite (diff-only) for a tracked account."""
         if self._sync_lock.locked():
-            return {"status": "busy", "added_matches": 0, "message": "Arka plan backfill devam ediyor"}
+            return {"status": "busy", "added_matches": 0, "message": "Background backfill is in progress"}
 
         async with self._sync_lock:
             acct = self.resolve_account(puuid)
@@ -773,7 +773,7 @@ class SyncService:
             st = self._status_for(target_puuid)
             prev_state = st["state"]
             st["state"] = "incremental"
-            st["phase_label"] = "Yeni maçlar kontrol ediliyor..."
+            st["phase_label"] = "Checking for new matches..."
             try:
                 resolved_puuid = await self.ensure_identity(puuid=target_puuid)
                 stored_ids = await asyncio.to_thread(self.db.get_stored_match_ids)
@@ -811,7 +811,7 @@ class SyncService:
                 st.update(
                     {
                         "state": "completed" if prev_state in ("completed", "idle", "incremental") else prev_state,
-                        "phase_label": f"+{added} yeni maç eklendi" if added else "Arşiv güncel",
+                        "phase_label": f"+{added} new {'match' if added == 1 else 'matches'} added" if added else "Archive up to date",
                         "last_sync_at": now_ms,
                         "last_incremental_added": added,
                         "rate_limit_wait_sec": 0,
@@ -891,7 +891,7 @@ class SyncService:
             team_id = int(p.get("teamId") or 100)
             riot_id = str(p.get("riotId") or "").strip()
             if not riot_id:
-                gn = str(p.get("riotIdGameName") or p.get("summonerName") or ("Bot" if is_bot else "Gizli Oyuncu"))
+                gn = str(p.get("riotIdGameName") or p.get("summonerName") or ("Bot" if is_bot else "Hidden Player"))
                 tl = str(p.get("riotIdTagline") or "")
                 riot_id = f"{gn}#{tl}" if tl else gn
 
@@ -918,7 +918,7 @@ class SyncService:
                 "puuid": puuid,
                 "riot_id": riot_id,
                 "team_id": team_id,
-                "team_label": "Mavi Takım" if team_id == 100 else "Kırmızı Takım",
+                "team_label": "Blue Team" if team_id == 100 else "Red Team",
                 "is_my_team": team_id == my_team_id,
                 "champion_id": champ_id,
                 "champion_key": champ_info.get("id", ""),
@@ -1050,7 +1050,7 @@ class SyncService:
             return {
                 "in_game": False,
                 "error": "api_key_expired",
-                "message": "Riot API anahtarı geçersiz veya süresi dolmuş. Lütfen anahtarı güncelleyin.",
+                "message": "Riot API key is invalid or expired. Check server configuration.",
                 "checked_at": now_ms,
                 "cached": False,
                 "cooldown_seconds": cooldown,
@@ -1085,7 +1085,7 @@ class SyncService:
                 "in_game": False,
                 "is_preview": False,
                 "account_puuid": resolved_puuid,
-                "message": "Şu an aktif maç bulunamadı",
+                "message": "No active game found right now",
                 "incremental_sync": sync_result,
                 "recent_matches": recent,
                 "checked_at": now_ms,
@@ -1119,10 +1119,10 @@ class SyncService:
         acct = self.resolve_account(puuid)
         target_puuid = acct["puuid"] if acct else self.my_puuid
         if not target_puuid:
-            return {"in_game": False, "is_preview": True, "message": "Henüz takip edilen hesap yok."}
+            return {"in_game": False, "is_preview": True, "message": "No tracked accounts yet."}
         bundle = await asyncio.to_thread(self.db.get_match_with_participants, match_id, target_puuid)
         if not bundle:
-            return {"in_game": False, "is_preview": True, "message": "Önizleme için arşivlenmiş maç bulunamadı."}
+            return {"in_game": False, "is_preview": True, "message": "No archived matches found for preview."}
 
         match = bundle["match"]
         participants = bundle["participants"]

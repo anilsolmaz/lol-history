@@ -79,7 +79,7 @@ class DDragonCache:
         return {
             "id": str(champion_id or "Unknown"),
             "key": int(champion_id or 0),
-            "name": f"Champion {champion_id}" if champion_id else "Bilinmiyor",
+            "name": f"Champion {champion_id}" if champion_id else "Unknown",
             "icon_url": "",
             "loading_url": "",
         }

@@ -119,7 +119,7 @@ class RiotApiClient:
     ) -> Any:
         token = self._api_key.strip()
         if not token:
-            raise RiotApiKeyExpiredError("Riot API key tanımlı değil.", status_code=401)
+            raise RiotApiKeyExpiredError("Riot API key is not configured.", status_code=401)
 
         def _scrub(text: str) -> str:
             return text.replace(token, "[REDACTED]") if token else text
@@ -135,7 +135,7 @@ class RiotApiClient:
                 resp = await self._client.get(url, headers=headers)
             except httpx.RequestError as exc:
                 if attempt == max_attempts:
-                    raise RiotApiError(f"Riot API bağlantı hatası: {_scrub(str(exc))}") from exc
+                    raise RiotApiError(f"Riot API connection error: {_scrub(str(exc))}") from exc
                 await asyncio.sleep(min(2.0 * attempt, 8.0))
                 continue
 
@@ -145,12 +145,12 @@ class RiotApiClient:
             if resp.status_code == 404:
                 if allow_404:
                     return None
-                raise RiotNotFoundError(f"Kayıt bulunamadı (404): {url}", status_code=404)
+                raise RiotNotFoundError(f"Resource not found (404): {url}", status_code=404)
 
             if resp.status_code in (401, 403):
                 detail = _scrub(resp.text[:240])
                 raise RiotApiKeyExpiredError(
-                    f"Riot API anahtarı geçersiz veya süresi dolmuş ({resp.status_code}). {detail}",
+                    f"Riot API key is invalid or expired ({resp.status_code}). {detail}",
                     status_code=resp.status_code,
                 )
 
@@ -167,7 +167,7 @@ class RiotApiClient:
                 if self._on_rate_limit:
                     self._on_rate_limit(wait_sec + 1)
                 if attempt == max_attempts:
-                    raise RiotApiError(f"Riot API rate limit aşıldı (429).", status_code=429)
+                    raise RiotApiError("Riot API rate limit exceeded (429).", status_code=429)
                 await asyncio.sleep(wait_sec + 1)
                 continue
 
@@ -176,11 +176,11 @@ class RiotApiClient:
                 continue
 
             raise RiotApiError(
-                f"Riot API hatası ({resp.status_code}): {_scrub(resp.text[:240])}",
+                f"Riot API error ({resp.status_code}): {_scrub(resp.text[:240])}",
                 status_code=resp.status_code,
             )
 
-        raise RiotApiError("Riot API isteği başarısız oldu.")
+        raise RiotApiError("Riot API request failed.")
 
     async def get_account_by_riot_id(
         self,

@@ -79,7 +79,7 @@ def create_app(
         db.close()
 
     app = FastAPI(
-        title="LoL Karşılaşma ve Canlı Lobi Takip",
+        title="LoL Encounter & Live Lobby Tracker",
         version="1.1.0",
         lifespan=lifespan,
         docs_url=None,
@@ -230,12 +230,12 @@ def create_app(
         if not gn or not tl:
             raise HTTPException(
                 status_code=400,
-                detail="Lütfen geçerli bir Game Name ve #Tagline girin (örn. JitanX#TR1).",
+                detail="Please enter a valid Game Name and #Tagline (e.g. JitanX#TR1).",
             )
         if platform not in PLATFORM_TO_REGION:
             raise HTTPException(
                 status_code=400,
-                detail=f"Desteklenmeyen sunucu/platform: {platform}",
+                detail=f"Unsupported server/platform: {platform}",
             )
 
         try:
@@ -245,17 +245,17 @@ def create_app(
         except RiotApiKeyExpiredError as exc:
             raise HTTPException(
                 status_code=400,
-                detail="Riot API anahtarı geçersiz veya yapılandırılmamış. Sunucu yapılandırmasını kontrol edin.",
+                detail="Riot API key is invalid or not configured. Check server configuration.",
             ) from exc
         except RiotNotFoundError as exc:
             raise HTTPException(
                 status_code=400,
-                detail=f"{gn}#{tl} ({get_region_for_platform(platform)}) hesabı bulunamadı. Riot ID ve sunucuyu kontrol edin.",
+                detail=f"Account {gn}#{tl} ({get_region_for_platform(platform)}) not found. Check Riot ID and server.",
             ) from exc
         except RiotApiError as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Riot API doğrulama hatası: {exc}",
+                detail=f"Riot API verification error: {exc}",
             ) from exc
 
         return {
@@ -269,11 +269,11 @@ def create_app(
     async def delete_account(puuid: str) -> dict[str, Any]:
         accounts = db.list_tracked_accounts()
         if not any(a["puuid"] == puuid for a in accounts):
-            raise HTTPException(status_code=404, detail="Hesap sekmesi bulunamadı.")
+            raise HTTPException(status_code=404, detail="Account tab not found.")
         if len(accounts) <= 1:
             raise HTTPException(
                 status_code=400,
-                detail="En az bir hesap açık kalmalıdır. Önce yeni hesap ekleyip sonra bu sekmeyi kapatabilirsiniz.",
+                detail="At least one account must remain open. Add another account before closing this tab.",
             )
         sync_service.remove_account(puuid)
         return {
@@ -350,7 +350,7 @@ def create_app(
         cached = sync_service._live_cache.get(key) if key else None
         lobby = sync_service._preview_cache.get(key) if preview else (cached[1] if cached else None)
         if not lobby or not lobby.get("in_game"):
-            raise HTTPException(status_code=409, detail="Aktif lobi bulunamadı; önce lobiyi kontrol edin.")
+            raise HTTPException(status_code=409, detail="No active lobby found; check the lobby first.")
         platform = acct["platform"] if acct else settings.riot_platform
         return lobby_analyzer.start(lobby, platform)
 
@@ -358,7 +358,7 @@ def create_app(
     async def get_lobby_analysis(job_id: str) -> dict[str, Any]:
         job = lobby_analyzer.get_job(job_id)
         if not job:
-            raise HTTPException(status_code=404, detail="Analiz bulunamadı.")
+            raise HTTPException(status_code=404, detail="Analysis job not found.")
         return job
 
     @app.get("/api/encounters")
@@ -407,10 +407,10 @@ def create_app(
         acct = sync_service.resolve_account(account_puuid)
         target_puuid = acct["puuid"] if acct else ""
         if not target_puuid:
-            raise HTTPException(status_code=404, detail="Hesap henüz yapılandırılmadı.")
+            raise HTTPException(status_code=404, detail="Account is not configured yet.")
         detail = await asyncio.to_thread(db.get_player_detail, player_puuid, target_puuid)
         if not detail:
-            raise HTTPException(status_code=404, detail="Oyuncu kaydı bulunamadı.")
+            raise HTTPException(status_code=404, detail="Player record not found.")
         detail["matches"] = sync_service._enrich_match_history_items(detail["matches"])
         return detail
 
@@ -442,7 +442,7 @@ def create_app(
             focus_puuid=focus_puuid,
         )
         if not scoreboard:
-            raise HTTPException(status_code=404, detail="Maç kaydı veritabanında bulunamadı.")
+            raise HTTPException(status_code=404, detail="Match record not found in database.")
         return scoreboard
 
     @app.get("/api/sync/status")

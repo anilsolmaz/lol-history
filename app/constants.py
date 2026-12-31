@@ -21,7 +21,7 @@ PLATFORM_TO_REGION: dict[str, str] = {
 }
 
 QUEUE_NAMES: dict[int, str] = {
-    0: "Özel Oyun",
+    0: "Custom Game",
     400: "Normal Draft",
     420: "Ranked Solo/Duo",
     430: "Normal Blind",
@@ -67,7 +67,7 @@ def get_region_for_platform(platform: str) -> str:
 def get_queue_label(queue_id: int | None) -> str:
     """Return a clean human-readable label for a Riot queueId."""
     if queue_id is None:
-        return "Bilinmeyen Mod"
+        return "Unknown Mode"
     return QUEUE_NAMES.get(int(queue_id), f"Queue {queue_id}")
 
 

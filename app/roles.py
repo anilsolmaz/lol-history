@@ -11,7 +11,7 @@ VALID_ROLES: tuple[str, ...] = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
 
 SUMMONERS_RIFT_QUEUES: set[int] = {0, 400, 420, 430, 440, 480, 490, 700}
 
-ROLE_DISPLAY_TR: dict[str, str] = {
+ROLE_DISPLAY: dict[str, str] = {
     "TOP": "Top",
     "JUNGLE": "Jungle",
     "MIDDLE": "Mid",

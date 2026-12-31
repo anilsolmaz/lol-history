@@ -21,10 +21,10 @@ ROLE_LABELS: dict[str, str] = {
 }
 
 TAG_LABELS: dict[str, str] = {
-    "mvp": "MVP · Taşıdı",
+    "mvp": "MVP · Carry",
     "ace": "ACE",
     "feed": "Feed",
-    "carry": "İyi Oyun",
+    "carry": "Good Game",
     "normal": "",
 }
 

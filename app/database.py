@@ -1701,7 +1701,7 @@ class Database:
         def _team_summary(players: list[dict[str, Any]], team_id: int, win: bool) -> dict[str, Any]:
             return {
                 "team_id": team_id,
-                "team_label": "Mavi Takım" if team_id == 100 else "Kırmızı Takım",
+                "team_label": "Blue Team" if team_id == 100 else "Red Team",
                 "win": win,
                 "total_kills": sum(p["kills"] for p in players),
                 "total_deaths": sum(p["deaths"] for p in players),

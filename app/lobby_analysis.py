@@ -171,54 +171,54 @@ def summarize_games(games: list[dict[str, Any]], current_champion: str, current_
     if streak >= 3:
         add(
             "good" if streak_type else "bad",
-            f"{streak}{'G' if streak_type else 'M'} Seri",
-            f"Son {streak} maçtır üst üste {'kazanıyor' if streak_type else 'kaybediyor'}",
+            f"{streak}{'W' if streak_type else 'L'} Streak",
+            f"{'Won' if streak_type else 'Lost'} the last {streak} games in a row",
         )
     if n >= 4 and wins / n >= 0.7:
-        add("good", f"Formda {wins}G-{n - wins}M", f"Son {n} maçta %{round(wins / n * 100)} kazanma oranı")
+        add("good", f"Hot {wins}W-{n - wins}L", f"{round(wins / n * 100)}% win rate over the last {n} games")
     elif n >= 4 and wins / n <= 0.3:
-        add("bad", f"Soğuk {wins}G-{n - wins}M", f"Son {n} maçta %{round(wins / n * 100)} kazanma oranı")
+        add("bad", f"Cold {wins}W-{n - wins}L", f"{round(wins / n * 100)}% win rate over the last {n} games")
     if cur_games == 0 and n >= 3:
-        add("bad", "İlk Kez Şamp.", f"{current_champion or 'Bu şampiyon'} son {n} maçta hiç oynanmamış")
+        add("bad", "First-Time", f"{current_champion or 'This champion'} not played in the last {n} games")
     elif cur_games >= 5:
-        add("good", f"Ana Şamp. {cur_games}/{n}", f"{current_champion}: son {n} maçta {cur_games} oyun, {cur_wins}G")
+        add("good", f"Main {cur_games}/{n}", f"{current_champion}: {cur_games} games in last {n}, {cur_wins}W")
     elif cur_games >= 3:
-        add("info", f"{current_champion} {cur_games}/{n}", f"{current_champion}: son {n} maçta {cur_games} oyun, {cur_wins}G")
+        add("info", f"{current_champion} {cur_games}/{n}", f"{current_champion}: {cur_games} games in last {n}, {cur_wins}W")
     top_champ_ids = {g["champion_id"] for g in played if g["champion_name"] == top_champ and g["champion_id"]}
     is_same_as_current = (
         top_champ == current_champion
         or (bool(current_champion_id) and current_champion_id in top_champ_ids)
     )
     if top_champ_n >= 6 and not is_same_as_current:
-        add("info", f"OTP: {top_champ}", f"Son {n} maçta {top_champ_n} kez {top_champ} oynamış")
+        add("info", f"OTP: {top_champ}", f"Played {top_champ} {top_champ_n} times in the last {n} games")
     if mvp_count >= 2:
-        add("good", f"{mvp_count}× MVP", f"Son {n} maçta {mvp_count} kez maçın MVP'si")
+        add("good", f"{mvp_count}× MVP", f"Match MVP {mvp_count} times in the last {n} games")
     if feed_count >= 3:
-        add("bad", f"{feed_count}× Feed", f"Son {n} maçta {feed_count} kez düşük performans")
+        add("bad", f"{feed_count}× Feed", f"Low-impact performance {feed_count} times in the last {n} games")
     if n >= 2 and avg_deaths >= 8:
-        add("bad", f"Çok Ölüyor ({avg_deaths:.1f})", f"Maç başı ortalama {avg_deaths:.1f} ölüm")
+        add("bad", f"High Deaths ({avg_deaths:.1f})", f"Averages {avg_deaths:.1f} deaths per game")
     elif avg_deaths <= 3 and n >= 4:
-        add("good", f"Az Ölüyor ({avg_deaths:.1f})", f"Maç başı ortalama {avg_deaths:.1f} ölüm")
+        add("good", f"Low Deaths ({avg_deaths:.1f})", f"Averages {avg_deaths:.1f} deaths per game")
     if n >= 2 and avg_dmg >= 0.27:
-        add("good", f"Hasar %{round(avg_dmg * 100)}", f"Takım hasarının ortalama %{round(avg_dmg * 100)}'ini veriyor")
+        add("good", f"{round(avg_dmg * 100)}% DMG", f"Deals an average of {round(avg_dmg * 100)}% of team damage")
     if n >= 2 and avg_kp >= 0.65:
-        add("good", f"Katılım %{round(avg_kp * 100)}", f"Yüksek kill katılımı (%{round(avg_kp * 100)})")
+        add("good", f"{round(avg_kp * 100)}% KP", f"High kill participation ({round(avg_kp * 100)}%)")
     elif avg_kp <= 0.4 and n >= 4:
-        add("bad", f"Düşük Katılım %{round(avg_kp * 100)}", f"Düşük kill katılımı (%{round(avg_kp * 100)})")
+        add("bad", f"Low KP {round(avg_kp * 100)}%", f"Low kill participation ({round(avg_kp * 100)}%)")
     if n >= 2 and avg_cs >= 7.5:
-        add("good", f"{avg_cs} CS/dk", f"Yüksek farm ortalaması ({avg_cs} CS/dk)")
+        add("good", f"{avg_cs} CS/m", f"High farm average ({avg_cs} CS/min)")
     if n >= 2 and avg_vision >= 1.6:
-        add("good", f"Vizyon {avg_vision}", f"Yüksek görüş skoru ({avg_vision}/dk)")
+        add("good", f"Vision {avg_vision}", f"High vision score ({avg_vision}/min)")
     elif avg_vision < 0.5 and n >= 4:
-        add("bad", "Düşük Vizyon", f"Çok düşük görüş skoru ({avg_vision}/dk)")
+        add("bad", "Low Vision", f"Very low vision score ({avg_vision}/min)")
     if pentas:
-        add("good", f"{pentas}× Penta", f"Son {n} maçta {pentas} Pentakill")
+        add("good", f"{pentas}× Penta", f"{pentas} Pentakill(s) in the last {n} games")
     elif quadras:
-        add("good", f"{quadras}× Quadra", f"Son {n} maçta {quadras} Quadra Kill")
+        add("good", f"{quadras}× Quadra", f"{quadras} Quadra Kill(s) in the last {n} games")
     if first_bloods >= 3:
-        add("info", f"{first_bloods}× First Blood", f"Erken agresif: {first_bloods} ilk kan")
+        add("info", f"{first_bloods}× First Blood", f"Aggressive early game: {first_bloods} first bloods")
     if len(roles) >= 4 and n >= 6:
-        add("info", "Otofil", "Son maçlarda 4+ farklı rol oynamış")
+        add("info", "Autofill", "Played 4+ different roles in recent games")
 
     return {
         "games": len(games),
@@ -479,7 +479,7 @@ class LobbyAnalyzer:
                         discovered_players.append(p)
                 except RiotApiKeyExpiredError as exc:
                     job["status"] = "error"
-                    job["error"] = "Riot API anahtarı geçersiz veya süresi dolmuş."
+                    job["error"] = "Riot API key is invalid or expired."
                     p["status"] = "error"
                     p["error"] = str(exc)
                     job["done"] += 1
@@ -553,7 +553,7 @@ class LobbyAnalyzer:
                             row = extract_game(match, puuid, ddragon=self.ddragon)
                             player_slots[puuid][k] = row
                         except RiotApiKeyExpiredError as exc:
-                            abort_error = "Riot API anahtarı geçersiz veya süresi dolmuş."
+                            abort_error = "Riot API key is invalid or expired."
                             job["status"] = "error"
                             job["error"] = abort_error
                             p_item["status"] = "error"
@@ -585,4 +585,4 @@ class LobbyAnalyzer:
         except Exception:  # noqa: BLE001
             logger.exception("lobby analysis crashed")
             job["status"] = "error"
-            job["error"] = "Analiz beklenmedik şekilde durdu."
+            job["error"] = "Analysis stopped unexpectedly."
