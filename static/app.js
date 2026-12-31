@@ -2,6 +2,8 @@
   'use strict';
 
   const ACTIVE_ACCOUNT_STORAGE_KEY = 'lol_history_active_puuid';
+  const CLIENT_ASSET_VERSION =
+    document.querySelector('meta[name="app-asset-version"]')?.getAttribute('content') || '';
 
   const state = {
     accounts: [],
@@ -454,6 +456,15 @@
   async function loadOverview(seq = state.switchSeq) {
     const data = await apiFetch(appendPuuidParam('/api/overview'));
     if (seq !== state.switchSeq) return;
+    if (data.asset_version && CLIENT_ASSET_VERSION && data.asset_version !== CLIENT_ASSET_VERSION) {
+      try {
+        if (sessionStorage.getItem('lol_asset_reload') !== data.asset_version) {
+          sessionStorage.setItem('lol_asset_reload', data.asset_version);
+          window.location.reload();
+          return;
+        }
+      } catch {}
+    }
 
     state.overview = data;
     if (Array.isArray(data.accounts)) {

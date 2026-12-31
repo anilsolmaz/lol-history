@@ -1604,3 +1604,46 @@ def test_riot_client_rate_limit_wait_sec() -> None:
     asyncio.run(run())
 
 
+def test_index_no_cache_headers_and_asset_version_sync(tmp_path: Path) -> None:
+    from app.main import ASSET_VERSION
+
+    settings = Settings(
+        riot_api_key="RGAPI-test-key",
+        riot_game_name="JitanX",
+        riot_tag_line="SFO",
+        riot_puuid=MY_PUUID,
+        riot_platform="na1",
+        riot_region="americas",
+        db_path=tmp_path / "cache_headers.db",
+        riot_rate_delay=0.0,
+        host="127.0.0.1",
+        port=8000,
+        auto_backfill_on_startup=False,
+        env_path=tmp_path / ".env",
+    )
+    app = create_app(
+        settings_override=settings,
+        riot_override=FakeRiotClient(api_key="RGAPI-test-key"),
+        ddragon_override=FakeDDragon(),
+        auto_start_sync=False,
+    )
+    with TestClient(app) as client:
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        cc = index_resp.headers.get("cache-control", "").lower()
+        assert "no-store" in cc
+        assert "no-cache" in cc
+        assert "cookie" in index_resp.headers.get("vary", "").lower()
+
+        health = client.get("/api/health").json()
+        overview = client.get("/api/overview").json()
+        assert health["asset_version"] == ASSET_VERSION
+        assert overview["asset_version"] == ASSET_VERSION
+
+        html = index_resp.text
+        assert f'<meta name="app-asset-version" content="{ASSET_VERSION}" />' in html
+        assert f"/static/styles.css?v={ASSET_VERSION}" in html
+        assert f"/static/app.js?v={ASSET_VERSION}" in html
+
+
+

@@ -34,6 +34,13 @@ logging.basicConfig(
 logger = logging.getLogger("lol-history")
 
 STATIC_DIR: Path = PROJECT_ROOT / "static"
+ASSET_VERSION = "20261231v3"
+NO_CACHE_HTML_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+    "Vary": "Cookie",
+}
 
 
 class LoginPayload(BaseModel):
@@ -191,11 +198,11 @@ def create_app(
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     async def serve_index(request: Request) -> FileResponse:
         if not auth_enforced or get_current_admin(request):
-            return FileResponse(STATIC_DIR / "index.html")
+            return FileResponse(STATIC_DIR / "index.html", headers=NO_CACHE_HTML_HEADERS)
         guest_file = STATIC_DIR / "guest.html"
         if guest_file.exists():
-            return FileResponse(guest_file)
-        return FileResponse(STATIC_DIR / "index.html")
+            return FileResponse(guest_file, headers=NO_CACHE_HTML_HEADERS)
+        return FileResponse(STATIC_DIR / "index.html", headers=NO_CACHE_HTML_HEADERS)
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -203,6 +210,7 @@ def create_app(
             "status": "ok",
             "db_journal_mode": db.get_journal_mode(),
             "ddragon_version": ddragon.version,
+            "asset_version": ASSET_VERSION,
         }
 
     @app.get("/api/accounts")
@@ -321,6 +329,7 @@ def create_app(
             "stats": stats,
             "sync": sync_service.get_status(target_puuid or None),
             "ddragon_version": ddragon.version,
+            "asset_version": ASSET_VERSION,
             "live_cooldown_seconds": settings.live_check_cooldown_sec,
         }
 
